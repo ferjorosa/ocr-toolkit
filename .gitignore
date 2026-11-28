@@ -14,6 +14,11 @@ __pycache__/
 .ruff_cache/
 .ty_cache/
 
+# Package build artifacts
+build/
+dist/
+*.egg-info/
+
 # Test coverage
 .coverage
 .coverage.*
