@@ -10,6 +10,7 @@ loop without blocking a thread per request.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import time
@@ -201,6 +202,15 @@ class VLLMClient:
             result.elapsed,
         )
         return result
+
+    def configuration(self) -> dict[str, object]:
+        """Describe output-affecting settings with a hashed server URL."""
+        endpoint = str(self._client.base_url).encode("utf-8")
+        return {
+            "model": self.model,
+            "server_url_sha256": hashlib.sha256(endpoint).hexdigest(),
+            "repetition_detection": self._repetition_detection,
+        }
 
     async def aclose(self) -> None:
         """

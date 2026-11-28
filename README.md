@@ -15,9 +15,67 @@ OCR for document images, with structured JSON results and ALTO XML output.
 
 ## Model integrations
 
-Each model integration handles image preparation, prompting, and response parsing through a shared parser interface. Parsers return a common page result containing text blocks, layout categories, bounding boxes, and page dimensions.
+Each model integration handles image preparation, prompting, and response parsing through a shared parser interface. Its `configuration()` method describes output-affecting settings for resume checks, and `pixel_budget` exposes its optional image limit. Parsers return a common page result containing text blocks, layout categories, bounding boxes, and page dimensions.
 
 JSON output uses this common result. ALTO conversion uses a model-specific profile to map layout categories to ALTO block types and record model provenance. Additional models integrate through a parser and an ALTO profile, with batch processing and output conversion shared across models.
+
+## Batch OCR
+
+Start a vLLM server serving dots.mocr, then process a directory of page images. Python 3.12 or newer is required.
+
+```sh
+uv sync --locked
+uv run ocr-toolkit ocr --input ./images --output ./output --model dots.mocr
+```
+
+The command recursively discovers JPEG, PNG, and TIFF page images. Configure the endpoint, served model alias, and concurrency for your deployment.
+
+```sh
+uv run ocr-toolkit ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
+```
+
+The client reads the server API key from `API_KEY`. Use `uv run ocr-toolkit ocr --help` for generation, timeout, retry, and queue settings. `python -m ocr_toolkit` provides the same command interface.
+
+### Output layout
+
+Source directory structure and image extensions are preserved in output names.
+
+```text
+images/volume/page.jpg
+images/volume/page.png
+
+output/
+├── volume/
+│   ├── page.jpg.json
+│   ├── page.jpg.manifest.json
+│   ├── page.png.json
+│   └── page.png.manifest.json
+├── run_<id>.json
+└── .ocr-toolkit.lock
+```
+
+Page JSON uses the shared `ParseResult` format. Each manifest records source and configuration fingerprints, processing status, timing, and result integrity. Input decoding and request failures produce error manifests. Model responses that fail parsing are saved as diagnostic page JSON with the raw response.
+
+Completed runs print a JSON summary to stdout and save it as `run_<id>.json`. Logs go to stderr. The summary includes successful, failed, and skipped pages, token usage, and elapsed time. Skipped pages include resumed pages and images exceeding the pixel budget. The output-directory lock prevents simultaneous runs from writing to the same output root.
+
+### Resuming and pixel limits
+
+The default `--resume successful` skips completed pages when source content, processing settings, and saved results still match. Failed and truncated pages are retried. Changes to concurrency and queue depth preserve resume eligibility.
+
+- `--resume bounds` also retries pages containing boxes outside the image bounds.
+- `--resume any` skips verified saved responses, including parsing failures and truncation. Input and request failures remain eligible for retry.
+- `--resume none` reprocesses every image.
+
+Images exceeding the model's pixel budget are skipped by default and reconsidered on subsequent runs. Set `--on-oversize downscale` to process them using the model's resizing logic. `--max-pixels` overrides its preprocessing budget.
+
+### Exit codes
+
+- `0` indicates a completed run with zero failed pages, including empty or fully skipped batches.
+- `1` indicates page failures or an execution error.
+- `2` indicates invalid command arguments.
+- `130` indicates interruption.
+
+For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. Call `await Pipeline(parser, output_dir, config=config).arun(input_dir)` within an existing event loop, or use `Pipeline(...).run(input_dir)` from synchronous code. The pipeline closes its parser after every run, including empty and interrupted runs. Inference clients retain their configured ownership.
 
 ## Python usage
 
