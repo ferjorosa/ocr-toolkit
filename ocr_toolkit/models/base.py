@@ -44,6 +44,15 @@ class Parser(ABC):
         finally:
             image.close()
 
+    @property
+    def pixel_budget(self) -> int | None:
+        """Return the model's image pixel limit when the integration defines one."""
+        return None
+
+    def configuration(self) -> dict[str, object]:
+        """Describe parser behavior for resume checks; integrations extend this."""
+        return {"parser": f"{type(self).__module__}.{type(self).__qualname__}"}
+
     async def aclose(self) -> None:
         """Release owned resources; integrations override this as needed."""
         return None

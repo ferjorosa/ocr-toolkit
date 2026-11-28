@@ -70,4 +70,8 @@ def smart_resize(
             h_bar = max(factor, _floor_by_factor(h_bar / beta, factor))
             w_bar = max(factor, _floor_by_factor(w_bar / beta, factor))
 
+    if h_bar * w_bar > max_pixels:
+        raise ValueError(
+            "Image aspect ratio cannot fit max_pixels at this image factor"
+        )
     return h_bar, w_bar

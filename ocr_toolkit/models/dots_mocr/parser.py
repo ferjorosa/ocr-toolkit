@@ -7,6 +7,7 @@ Uses the dots.mocr ``prompt_layout_all_en`` prompt for full layout and text.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
@@ -142,6 +143,27 @@ class DotsMOCRParser(Parser):
                 thread_name_prefix="ocr-encode",
             )
         return self._encode_executor
+
+    @property
+    def pixel_budget(self) -> int:
+        """Return the configured dots.mocr preprocessing budget."""
+        return self.max_pixels
+
+    def configuration(self) -> dict[str, object]:
+        """Capture model preparation, prompting, and inference settings for resume."""
+        return {
+            **super().configuration(),
+            "model_id": "dots.mocr",
+            "inference": self._client.configuration(),
+            "min_pixels": self.min_pixels,
+            "max_pixels": self.max_pixels,
+            "image_factor": self.image_factor,
+            "image_format": self.image_format,
+            "image_quality": self.image_quality,
+            "prompt_sha256": hashlib.sha256(
+                (_IMG_PREFIX + PROMPT_LAYOUT_ALL).encode("utf-8")
+            ).hexdigest(),
+        }
 
     async def aclose(self) -> None:
         """Drain owned resources once, including when a close waiter is cancelled."""

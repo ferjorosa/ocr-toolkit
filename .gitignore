@@ -41,6 +41,9 @@ Thumbs.db
 *.log.[0-9]*
 logs/
 
+# Batch output lock
+.ocr-toolkit.lock
+
 # Local inputs and generated output
 /data/
 /output/
