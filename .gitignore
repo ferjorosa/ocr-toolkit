@@ -1,0 +1,41 @@
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environment and local configuration
+.venv/
+.env
+.env.local
+.env.*.local
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.ty_cache/
+
+# Test coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Editors
+.idea/
+.vscode/
+.cursor/
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+*.log.[0-9]*
+logs/
+
+# Local inputs and generated output
+/data/
+/output/
