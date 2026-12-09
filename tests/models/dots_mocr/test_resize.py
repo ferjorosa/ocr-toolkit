@@ -51,3 +51,8 @@ def test_smart_resize_exact_factor_multiple():
     h, w = smart_resize(56, 84)  # both divisible by 28, within pixel range
     assert h == 56
     assert w == 84
+
+
+def test_narrow_image_cannot_silently_exceed_a_custom_pixel_budget():
+    with pytest.raises(ValueError, match="cannot fit max_pixels"):
+        smart_resize(200, 1, max_pixels=MIN_PIXELS)

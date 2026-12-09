@@ -66,3 +66,20 @@ async def test_registered_model_to_versioned_json_through_sdk(monkeypatch):
     assert result.cells[0]["bbox"] == [0, 0, 80, 60]
     assert result.model_id == "dots.mocr"
     assert ParseResult.from_json(result.to_json()) == result
+
+
+async def test_resume_configuration_hashes_endpoint_and_excludes_credentials():
+    async with VLLMClient(
+        base_url="http://user:password@localhost:8000/v1?token=secret",
+        model="custom-alias",
+        api_key="private-api-key",
+    ) as client:
+        settings = client.configuration()
+        serialized = json.dumps(settings)
+        assert settings["model"] == "custom-alias"
+        endpoint_hash = settings["server_url_sha256"]
+        assert isinstance(endpoint_hash, str)
+        assert len(endpoint_hash) == 64
+        assert "password" not in serialized
+        assert "secret" not in serialized
+        assert "private-api-key" not in serialized

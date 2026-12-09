@@ -11,7 +11,11 @@ dependencies = [
     "openai>=2.0.0,<3",
     "httpx>=0.27.0",
     "pillow>=10.0.0",
+    "filelock>=3.0.0",
 ]
+
+[project.scripts]
+ocr-toolkit = "ocr_toolkit.cli:main"
 
 [dependency-groups]
 dev = [
