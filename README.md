@@ -25,16 +25,16 @@ Start a vLLM server serving dots.mocr, then process a directory of page images. 
 
 ```sh
 uv sync --locked
-uv run ocr-toolkit ocr --input ./images --output ./output --model dots.mocr
+uv run ocr --input ./images --output ./output --model dots.mocr
 ```
 
 The command recursively discovers JPEG, PNG, and TIFF page images. Configure the endpoint, served model alias, and concurrency for your deployment.
 
 ```sh
-uv run ocr-toolkit ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
+uv run ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
 ```
 
-The client reads the server API key from `API_KEY`. Use `uv run ocr-toolkit ocr --help` for generation, timeout, retry, and queue settings. `python -m ocr_toolkit` provides the same command interface.
+The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, retry, and queue settings.
 
 ### Output layout
 
@@ -82,7 +82,7 @@ For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolk
 Export a saved page JSON file or a directory of saved results. The command can run offline and preserves the directory structure. For example, `volume/page.jpg.json` becomes `volume/page.jpg.xml`.
 
 ```sh
-uv run ocr-toolkit alto --input ./output --output ./alto --on-invalid-box drop-box
+uv run alto --input ./output --output ./alto --on-invalid-box drop-box
 ```
 
 - `drop-document` (default) skips the page's XML if any box is malformed, has zero area, or extends past the image boundaries.

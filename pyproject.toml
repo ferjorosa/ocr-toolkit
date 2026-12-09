@@ -15,7 +15,8 @@ dependencies = [
 ]
 
 [project.scripts]
-ocr-toolkit = "ocr_toolkit.cli:main"
+alto = "ocr_toolkit.cli:alto_main"
+ocr = "ocr_toolkit.cli:ocr_main"
 
 [dependency-groups]
 dev = [
