@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -77,7 +78,16 @@ def alto_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
-    return _run_alto(args, parser)
+    return _run_export(
+        "ALTO",
+        parser,
+        args.verbose,
+        lambda: export_alto(
+            args.input,
+            args.output,
+            on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
+        ),
+    )
 
 
 def txt_main(argv: list[str] | None = None) -> int:
@@ -104,23 +114,17 @@ def txt_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
-    try:
-        summary = export_text(
+    return _run_export(
+        "TXT",
+        parser,
+        args.verbose,
+        lambda: export_text(
             args.input,
             args.output,
             exclude_headers_footers=args.exclude_headers_footers,
             dehyphenate=args.dehyphenate,
-        )
-    except ValueError as error:
-        parser.error(str(error))
-    except KeyboardInterrupt:
-        logger.warning("TXT export interrupted")
-        return 130
-    except OSError as error:
-        logger.error("TXT export stopped: %s", error, exc_info=args.verbose)
-        return 1
-    print(json.dumps(summary))
-    return int(summary["failed"] > 0)
+        ),
+    )
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -147,20 +151,21 @@ async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
             return await pipeline.arun(args.input)
 
 
-def _run_alto(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+def _run_export(
+    name: str,
+    parser: argparse.ArgumentParser,
+    verbose: bool,
+    run: Callable[[], dict[str, int]],
+) -> int:
     try:
-        summary = export_alto(
-            args.input,
-            args.output,
-            on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
-        )
+        summary = run()
     except ValueError as error:
         parser.error(str(error))
     except KeyboardInterrupt:
-        logger.warning("ALTO export interrupted")
+        logger.warning("%s export interrupted", name)
         return 130
     except OSError as error:
-        logger.error("ALTO export stopped: %s", error, exc_info=args.verbose)
+        logger.error("%s export stopped: %s", name, error, exc_info=verbose)
         return 1
     print(json.dumps(summary))
     return int(summary["failed"] > 0)

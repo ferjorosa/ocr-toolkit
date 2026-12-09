@@ -91,8 +91,8 @@ def _commit_page(
     return status
 
 
-async def _io(function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
-    """Finish a synchronous file operation before propagating cancellation."""
+async def _write(function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """Finish a disk write before propagating cancellation."""
     task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
         return await asyncio.shield(task)
@@ -176,7 +176,7 @@ class Pipeline:
         """Run a batch against an input directory without closing the parser."""
         started = time.monotonic()
         summary = RunSummary()
-        images = await _io(discover, input_dir)
+        images = await asyncio.to_thread(discover, input_dir)
         summary.total = len(images)
         configuration = {
             "package_version": version("ocr-toolkit"),
@@ -186,7 +186,7 @@ class Pipeline:
         }
         # Normalize into the same representation used by the saved manifests.
         configuration = json.loads(json.dumps(configuration, allow_nan=False))
-        await _io(self._output_dir.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(self._output_dir.mkdir, parents=True, exist_ok=True)
         with FileLock(self._output_dir / ".ocr-toolkit.lock", timeout=0):
             try:
                 await self._process(images, configuration, summary)
@@ -195,7 +195,7 @@ class Pipeline:
                 summary.interrupted = (
                     summary.succeeded + summary.failed + summary.skipped < summary.total
                 )
-                await _io(
+                await _write(
                     atomic_write,
                     self._output_dir / f"run_{summary.run_id}.json",
                     json.dumps(summary.to_dict(), indent=2) + "\n",
@@ -239,15 +239,15 @@ class Pipeline:
             "error_stage": None,
         }
         try:
-            source = await _io(fingerprint_source, image.image_path)
+            source = await asyncio.to_thread(fingerprint_source, image.image_path)
             manifest["source"] = source
             skip_oversize = False
             if self._config.on_oversize == "skip":
                 budget = self._parser.pixel_budget
                 if budget is not None:
-                    pixels = await _io(probe_pixels, image.image_path)
+                    pixels = await asyncio.to_thread(probe_pixels, image.image_path)
                     skip_oversize = pixels is not None and pixels > budget
-            if not skip_oversize and await _io(
+            if not skip_oversize and await asyncio.to_thread(
                 can_resume,
                 result_path,
                 manifest_path,
@@ -259,7 +259,7 @@ class Pipeline:
                 logger.info("resumed %s", image.relative_path)
                 return
             stage = "write"
-            await _io(begin_page, result_path, manifest_path, manifest)
+            await _write(begin_page, result_path, manifest_path, manifest)
             stage = "input"
             if skip_oversize:
                 outcome = "skipped"
@@ -275,7 +275,7 @@ class Pipeline:
                 summary.prompt_tokens += result.total_prompt_tokens
                 summary.completion_tokens += result.total_completion_tokens
                 stage = "input"
-                current = await _io(image.image_path.stat)
+                current = await asyncio.to_thread(image.image_path.stat)
                 if (current.st_size, current.st_mtime_ns) != (
                     source["size"],
                     source["mtime_ns"],
@@ -290,7 +290,7 @@ class Pipeline:
             logger.error("%s failed during %s: %s", image.relative_path, stage, error)
         elapsed_sec = round(time.monotonic() - started, 3)
         try:
-            status = await _io(
+            status = await _write(
                 _commit_page, result_path, manifest_path, outcome, manifest, elapsed_sec
             )
         except Exception as error:
