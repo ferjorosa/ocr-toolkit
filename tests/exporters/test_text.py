@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from ocr_toolkit.cli import txt_main
+from ocr_toolkit.exporters import to_plain_text
 from ocr_toolkit.models.result import ParseResult
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
-from ocr_toolkit.text import to_plain_text
 
 
 @pytest.fixture

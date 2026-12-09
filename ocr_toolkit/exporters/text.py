@@ -8,8 +8,8 @@ from collections.abc import Iterable
 from functools import partial
 from pathlib import Path
 
+from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.models.result import ParseResult, validate_block_content
-from ocr_toolkit.pipeline.export import export_pages, load_page
 from ocr_toolkit.pipeline.writer import atomic_write
 
 logger = logging.getLogger(__name__)

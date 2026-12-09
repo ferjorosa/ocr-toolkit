@@ -1,14 +1,18 @@
-"""Model-aware ALTO v3.0 serialization for a single OCR page."""
+"""Model-aware ALTO v3.0 serialization and batch export for saved OCR pages."""
 
 from __future__ import annotations
 
 import logging
 import re
+from functools import partial
 from importlib.metadata import version
+from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
 
+from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.models.result import ParseResult
+from ocr_toolkit.pipeline.writer import atomic_write
 
 InvalidBoxPolicy = Literal["drop-document", "drop-box"]
 
@@ -98,6 +102,24 @@ def to_alto_xml(
     return ET.tostring(alto, encoding="utf-8", xml_declaration=True).decode() + "\n"
 
 
+def export_alto(
+    input_path: Path,
+    output_dir: Path | None = None,
+    *,
+    on_invalid_box: InvalidBoxPolicy = "drop-document",
+) -> dict[str, int]:
+    """Export a saved page or a directory of saved pages, returning outcome counts."""
+    if on_invalid_box not in ("drop-document", "drop-box"):
+        raise ValueError(f"Unknown invalid box policy: {on_invalid_box!r}")
+    return export_pages(
+        input_path,
+        output_dir,
+        suffix=".xml",
+        write_page=partial(_export_page, on_invalid_box=on_invalid_box),
+        outcomes=("exported", "dropped_documents", "skipped", "failed"),
+    )
+
+
 def _add_text(
     block: ET.Element,
     block_type: str,
@@ -110,3 +132,29 @@ def _add_text(
         block = ET.SubElement(block, "TextBlock", {"ID": f"{block_id}_T", **geometry})
     line = ET.SubElement(block, "TextLine", {"ID": f"{block_id}_L", **geometry})
     ET.SubElement(line, "String", {"CONTENT": text, **geometry})
+
+
+def _export_page(
+    path: Path, destination: Path, on_invalid_box: InvalidBoxPolicy
+) -> str:
+    """Apply the selected policy and atomically write one eligible page."""
+    page = load_page(path)
+    if page is None:
+        return "skipped"
+
+    xml = None
+    if not page.malformed_boxes or on_invalid_box == "drop-box":
+        xml = to_alto_xml(
+            page.result,
+            source_image_filename=page.source_name,
+            on_invalid_box=on_invalid_box,
+        )
+    if xml is None:
+        logger.warning("%s: dropped ALTO document with invalid bounding boxes", path)
+        return "dropped_documents"
+    if page.malformed_boxes:
+        logger.warning(
+            "%s: dropped %d malformed bounding box(es)", path, page.malformed_boxes
+        )
+    atomic_write(destination, xml)
+    return "exported"

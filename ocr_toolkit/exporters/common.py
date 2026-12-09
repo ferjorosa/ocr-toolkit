@@ -1,4 +1,4 @@
-"""Discover, verify, and export saved OCR pages."""
+"""Discover, verify, and load saved OCR pages for offline export."""
 
 from __future__ import annotations
 

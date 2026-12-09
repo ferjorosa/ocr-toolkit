@@ -10,13 +10,11 @@ import math
 from pathlib import Path
 from typing import cast
 
-from ocr_toolkit.alto import InvalidBoxPolicy
-from ocr_toolkit.alto.batch import export_alto
+from ocr_toolkit.exporters import InvalidBoxPolicy, export_alto, export_text
 from ocr_toolkit.inference import VLLMClient
 from ocr_toolkit.models.registry import create_parser, get_model, supported_models
 from ocr_toolkit.pipeline import Pipeline, PipelineConfig, RunSummary
 from ocr_toolkit.pipeline.config import OversizeMode, ResumeMode
-from ocr_toolkit.text import export_text
 
 logger = logging.getLogger(__name__)
 

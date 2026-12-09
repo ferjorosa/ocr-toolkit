@@ -91,7 +91,7 @@ uv run alto --input ./output --output ./alto --on-invalid-box drop-box
 
 The command reports counts of exported, dropped, skipped, and failed pages. It skips failed and truncated OCR results and verifies the result hash when a Toolkit page manifest is present. Source JSON and images stay intact. If a page is skipped or dropped on a rerun, any existing XML for it remains in place. Use a fresh output directory to apply a stricter policy to the entire export.
 
-Use `ocr_toolkit.alto.to_alto_xml(result, source_image_filename="page.jpg")` to export a single `ParseResult` in Python. It returns `None` if the bounding-box policy drops the document. The XML uses block-level geometry and preserves the recognized text inside table blocks.
+Use `ocr_toolkit.exporters.to_alto_xml(result, source_image_filename="page.jpg")` to export a single `ParseResult` in Python. It returns `None` if the bounding-box policy drops the document. The XML uses block-level geometry and preserves the recognized text inside table blocks.
 
 ## Plain-text export
 
@@ -106,7 +106,7 @@ By default, the exporter includes headers, footers, and line-break hyphens. `--e
 
 The command reports counts of exported, empty, skipped, and failed pages. It skips failed or truncated OCR results and verifies the result hash when a Toolkit page manifest is present. Bounding boxes do not affect text export. Pages with no exportable text leave any existing TXT file in place.
 
-Use `ocr_toolkit.text.to_plain_text(result)` to render a `ParseResult` in Python.
+Use `ocr_toolkit.exporters.to_plain_text(result)` to render a `ParseResult` in Python.
 
 ## Python usage
 

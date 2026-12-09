@@ -7,8 +7,8 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ocr_toolkit import ParseResult
-from ocr_toolkit.alto import to_alto_xml
 from ocr_toolkit.cli import alto_main
+from ocr_toolkit.exporters import to_alto_xml
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
 
 NS = {"a": "http://www.loc.gov/standards/alto/ns-v3#"}
