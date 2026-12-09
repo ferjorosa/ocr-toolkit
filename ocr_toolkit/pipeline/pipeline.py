@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from importlib.metadata import version
 from pathlib import Path
 from threading import Lock
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 from uuid import uuid4
 
 from filelock import FileLock
@@ -24,6 +24,7 @@ from ocr_toolkit.pipeline.config import PipelineConfig
 from ocr_toolkit.pipeline.discover import ImageSpec, discover
 from ocr_toolkit.pipeline.render import probe_pixels, render_image
 from ocr_toolkit.pipeline.writer import (
+    ResultStatus,
     atomic_write,
     begin_page,
     can_resume,
@@ -37,6 +38,58 @@ from ocr_toolkit.pipeline.writer import (
 logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 T = TypeVar("T")
+_PageStage = Literal["input", "inference", "write"]
+_PageStatus = ResultStatus | Literal["skipped"]
+
+
+@dataclass(frozen=True)
+class _PageResponse:
+    result: ParseResult
+    out_of_bounds_cells: int
+
+
+@dataclass(frozen=True)
+class _PageFailure:
+    stage: _PageStage
+    error: str
+
+
+_PageOutcome = _PageResponse | _PageFailure | Literal["skipped"]
+
+
+def _commit_page(
+    result_path: Path,
+    manifest_path: Path,
+    outcome: _PageOutcome,
+    manifest: dict[str, Any],
+    elapsed_sec: float,
+) -> _PageStatus:
+    """Commit an outcome and return the status recorded in the manifest."""
+    result = None
+    status: _PageStatus
+    fields: dict[str, object]
+    if isinstance(outcome, _PageResponse):
+        result = outcome.result
+        status = result_status(result)
+        fields = {
+            "error": result.error,
+            "error_stage": None if status == "ok" else "inference",
+            "finish_reason": result.finish_reason,
+            "out_of_bounds_cells": outcome.out_of_bounds_cells,
+        }
+    elif isinstance(outcome, _PageFailure):
+        status = "error"
+        fields = {"error": outcome.error, "error_stage": outcome.stage}
+    else:
+        status = outcome
+        fields = {}
+    finish_page(
+        result_path,
+        manifest_path,
+        result,
+        {**manifest, "status": status, **fields, "elapsed_sec": elapsed_sec},
+    )
+    return status
 
 
 async def _io(function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
@@ -81,6 +134,18 @@ class RunSummary:
     def to_dict(self) -> dict[str, Any]:
         """Return the run summary as JSON-compatible data."""
         return asdict(self)
+
+    def _record_page(self, status: _PageStatus | Literal["resumed"]) -> None:
+        if status == "ok":
+            self.succeeded += 1
+        elif status == "resumed":
+            self.skipped += 1
+            self.resumed += 1
+        elif status == "skipped":
+            self.skipped += 1
+            self.oversize += 1
+        else:
+            self.failed += 1
 
 
 class Pipeline:
@@ -181,8 +246,8 @@ class Pipeline:
     ) -> None:
         started = time.monotonic()
         result_path, manifest_path = page_paths(self._output_dir, image.relative_path)
-        result = None
-        stage = "input"
+        stage: _PageStage = "input"
+        outcome: _PageOutcome
         manifest: dict[str, Any] = {
             "schema_version": 1,
             "source": None,
@@ -209,16 +274,14 @@ class Pipeline:
                 configuration,
                 self._config.resume,
             ):
-                summary.skipped += 1
-                summary.resumed += 1
+                summary._record_page("resumed")
                 logger.info("resumed %s", image.relative_path)
                 return
             stage = "write"
             await _io(begin_page, result_path, manifest_path, manifest)
             stage = "input"
             if skip_oversize:
-                manifest["status"] = "skipped"
-                summary.oversize += 1
+                outcome = "skipped"
             else:
                 rendered = await _load_image(image.image_path)
                 stage = "inference"
@@ -237,35 +300,26 @@ class Pipeline:
                     source["mtime_ns"],
                 ):
                     raise OSError("Source changed during OCR")
-                manifest.update(
-                    status=result_status(result),
-                    error=result.error,
-                    finish_reason=result.finish_reason,
+                outcome = _PageResponse(
+                    result=result,
                     out_of_bounds_cells=count_out_of_bounds(result),
                 )
-                if manifest["status"] != "ok":
-                    manifest["error_stage"] = "inference"
         except Exception as error:
-            manifest.update(status="error", error=str(error), error_stage=stage)
-            if stage != "inference":
-                result = None
+            outcome = _PageFailure(stage, str(error))
             logger.error("%s failed during %s: %s", image.relative_path, stage, error)
-        manifest["elapsed_sec"] = round(time.monotonic() - started, 3)
+        elapsed_sec = round(time.monotonic() - started, 3)
         try:
-            await _io(finish_page, result_path, manifest_path, result, manifest)
+            status = await _io(
+                _commit_page, result_path, manifest_path, outcome, manifest, elapsed_sec
+            )
         except Exception as error:
-            manifest["status"] = "error"
+            status = "error"
             logger.error("could not save %s: %s", image.relative_path, error)
-        if manifest["status"] == "ok":
-            summary.succeeded += 1
-        elif manifest["status"] == "skipped":
-            summary.skipped += 1
-        else:
-            summary.failed += 1
+        summary._record_page(status)
         logger.info(
             "%s: %s (%d/%d)",
             image.relative_path,
-            manifest["status"],
+            status,
             summary.succeeded + summary.failed + summary.skipped,
             summary.total,
         )

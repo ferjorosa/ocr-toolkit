@@ -7,10 +7,12 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ocr_toolkit.models.result import ParseResult
 from ocr_toolkit.pipeline.config import ResumeMode
+
+ResultStatus = Literal["ok", "error", "length"]
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -59,7 +61,7 @@ def page_paths(output_dir: Path, relative: Path) -> tuple[Path, Path]:
     )
 
 
-def result_status(result: ParseResult) -> str:
+def result_status(result: ParseResult) -> ResultStatus:
     """Distinguish token truncation, unusable responses, and usable page results."""
     if result.finish_reason == "length":
         return "length"

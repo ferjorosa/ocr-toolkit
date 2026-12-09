@@ -259,9 +259,17 @@ async def test_missing_or_damaged_outputs_are_reprocessed(tmp_path, damage):
 
 
 @pytest.mark.parametrize(
-    ("outcome", "mode"), [("filtered", "any"), ("bounds", "bounds")]
+    ("outcome", "mode", "resumes"),
+    [
+        ("filtered", "any", True),
+        ("length", "any", True),
+        ("raise", "any", False),
+        ("bounds", "bounds", False),
+    ],
 )
-async def test_resume_policies_respect_saved_result_quality(tmp_path, outcome, mode):
+async def test_resume_policies_respect_saved_result_quality(
+    tmp_path, outcome, mode, resumes
+):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
     await Pipeline(ScriptedParser(outcome), outputs).arun(inputs)
@@ -269,8 +277,8 @@ async def test_resume_policies_respect_saved_result_quality(tmp_path, outcome, m
     summary = await Pipeline(retry, outputs, config=PipelineConfig(resume=mode)).arun(
         inputs
     )
-    assert retry.calls == (0 if mode == "any" else 1)
-    assert summary.resumed == (1 if mode == "any" else 0)
+    assert retry.calls == (0 if resumes else 1)
+    assert summary.resumed == summary.skipped == (1 if resumes else 0)
 
 
 @pytest.mark.parametrize("legacy_manifest", [False, True])
@@ -317,6 +325,28 @@ async def test_oversize_policy_changes_only_affect_oversized_pages(
     assert large_manifest["status"] == "skipped"
     assert small_result.read_bytes() == saved_result
     assert small_manifest.read_bytes() == saved_manifest
+
+
+async def test_oversize_manifest_write_failure_counts_as_failed(tmp_path, monkeypatch):
+    from ocr_toolkit.pipeline import writer
+
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    make_image(inputs / "page.png")
+    original = writer.atomic_write
+
+    def fail_skip_commit(path, text):
+        if (
+            path.name.endswith(".manifest.json")
+            and json.loads(text)["status"] == "skipped"
+        ):
+            raise OSError("Could not save skip status")
+        original(path, text)
+
+    monkeypatch.setattr(writer, "atomic_write", fail_skip_commit)
+    summary = await Pipeline(ScriptedParser(budget=100), outputs).arun(inputs)
+    assert (summary.failed, summary.skipped, summary.oversize) == (1, 0, 0)
+    manifest = json.loads((outputs / "page.png.manifest.json").read_bytes())
+    assert manifest["status"] == "processing"
 
 
 async def test_another_run_cannot_write_the_same_output_root(tmp_path):
