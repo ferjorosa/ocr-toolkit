@@ -142,7 +142,7 @@ asyncio.run(main())
 
 Page JSON includes a schema version, model identifier, page dimensions, layout blocks, the raw response, and token usage. Inspect `filtered`, `error`, and `finish_reason` to identify parsing failures or truncated responses. The loader ignores additional page metadata fields.
 
-`parse` borrows the image for the duration of the call. `parse_owned` transfers image ownership to the parser, allowing it to release pixels after encoding. Parsers close their own encoding pools. Supplied pools and clients remain caller-owned unless client ownership is explicitly transferred with `owns_client=True`.
+`parse` borrows the image for the duration of the call. `parse_owned` transfers image ownership to the parser, allowing it to release pixels after encoding. Supplied inference clients remain caller-owned.
 
 ## Development setup
 
