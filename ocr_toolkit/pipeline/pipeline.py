@@ -11,6 +11,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from importlib.metadata import version
 from pathlib import Path
+from threading import Lock
 from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
 
@@ -84,7 +85,7 @@ class RunSummary:
 
 class Pipeline:
     """
-    Process an image directory with a parser that is closed after each run.
+    Process one image directory and close its parser when the run ends.
 
     Input names retain image extensions in output paths. The output root is
     locked while processing, and every page has a versioned result and manifest.
@@ -102,13 +103,20 @@ class Pipeline:
         self._parser = parser
         self._output_dir = Path(output_dir).resolve()
         self._config = config or PipelineConfig()
+        self._start_lock = Lock()
+        self._started = False
 
     def run(self, input_dir: Path) -> RunSummary:
         """Process images synchronously and return the batch outcome."""
         return asyncio.run(self.arun(input_dir))
 
     async def arun(self, input_dir: Path) -> RunSummary:
-        """Process a batch and release parser resources on every exit path."""
+        """Run the batch once, releasing the parser when the run ends."""
+        with self._start_lock:
+            if self._started:
+                raise RuntimeError("A Pipeline instance can run only once")
+            self._started = True
+
         started = time.monotonic()
         summary = RunSummary()
         try:

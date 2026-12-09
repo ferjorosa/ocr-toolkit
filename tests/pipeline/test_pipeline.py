@@ -5,6 +5,7 @@ import json
 import os
 import threading
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 from filelock import FileLock, Timeout
@@ -134,9 +135,58 @@ async def test_empty_and_invalid_directories_close_parser(tmp_path):
     assert summary.total == summary.succeeded == 0
     assert parser.closed
     invalid = ScriptedParser()
+    pipeline = Pipeline(invalid, tmp_path / "out")
     with pytest.raises(NotADirectoryError):
-        await Pipeline(invalid, tmp_path / "out").arun(tmp_path / "missing")
+        await pipeline.arun(tmp_path / "missing")
     assert invalid.closed
+    with pytest.raises(RuntimeError, match="run only once"):
+        await pipeline.arun(tmp_path)
+
+
+def test_pipeline_reuse_preserves_completed_output(tmp_path):
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    make_image(inputs / "page.png")
+    parser = ScriptedParser()
+    pipeline = Pipeline(parser, outputs, config=PipelineConfig(resume="none"))
+
+    summary = pipeline.run(inputs)
+    assert summary.succeeded == 1
+    result = outputs / "page.png.json"
+    manifest = outputs / "page.png.manifest.json"
+    saved_result, saved_manifest = result.read_bytes(), manifest.read_bytes()
+
+    with pytest.raises(RuntimeError, match="run only once"):
+        pipeline.run(inputs)
+
+    assert result.read_bytes() == saved_result
+    assert manifest.read_bytes() == saved_manifest
+    assert list(outputs.glob("run_*.json")) == [outputs / f"run_{summary.run_id}.json"]
+    assert parser.calls == 1
+
+
+async def test_overlapping_pipeline_call_does_not_close_active_parser(
+    tmp_path, monkeypatch
+):
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    make_image(inputs / "page.png")
+    parser = ScriptedParser()
+    parser.release = asyncio.Event()
+    close = AsyncMock(wraps=parser.aclose)
+    monkeypatch.setattr(parser, "aclose", close)
+    pipeline = Pipeline(parser, outputs)
+    running = asyncio.create_task(pipeline.arun(inputs))
+
+    try:
+        await asyncio.wait_for(parser.started.wait(), timeout=5)
+        with pytest.raises(RuntimeError, match="run only once"):
+            await pipeline.arun(inputs)
+        close.assert_not_awaited()
+    finally:
+        parser.release.set()
+        summary = await running
+
+    assert summary.succeeded == parser.calls == 1
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize("outcome", ["raise", "filtered", "length"])
@@ -255,7 +305,8 @@ async def test_cancellation_closes_resources_and_leaves_page_retryable(tmp_path)
     make_image(inputs / "page.png")
     parser = ScriptedParser()
     parser.release = asyncio.Event()
-    task = asyncio.create_task(Pipeline(parser, outputs).arun(inputs))
+    pipeline = Pipeline(parser, outputs)
+    task = asyncio.create_task(pipeline.arun(inputs))
     await asyncio.wait_for(parser.started.wait(), timeout=5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -263,6 +314,9 @@ async def test_cancellation_closes_resources_and_leaves_page_retryable(tmp_path)
     assert parser.closed
     run = next(outputs.glob("run_*.json"))
     assert json.loads(run.read_text())["interrupted"]
+    parser.release.set()
+    with pytest.raises(RuntimeError, match="run only once"):
+        await pipeline.arun(inputs)
     summary = await Pipeline(ScriptedParser(), outputs).arun(inputs)
     assert summary.succeeded == 1
 
