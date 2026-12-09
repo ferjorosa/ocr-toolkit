@@ -65,7 +65,6 @@ class ParseResult:
     An empty list represents a successfully parsed page without layout blocks.
     ``finish_reason`` preserves truncation and other server stop reasons.
     ``error`` describes parsing failures while ``raw_response`` retains evidence.
-    Legacy files can have an unknown ``model_id``.
     """
 
     cells: list[LayoutBlock] | None
@@ -120,11 +119,11 @@ class ParseResult:
 
     @classmethod
     def from_dict(cls, payload: object) -> ParseResult:
-        """Load version 1 or legacy unversioned page JSON, allowing extra metadata."""
+        """Load a version 1 page JSON object, allowing extra metadata."""
         if not isinstance(payload, dict):
             raise ValueError("A page result must be an object")
-        version = payload.get("schema_version", 0)
-        if type(version) is not int or version not in (0, cls.SCHEMA_VERSION):
+        version = payload.get("schema_version")
+        if type(version) is not int or version != cls.SCHEMA_VERSION:
             raise ValueError(f"Unsupported page schema version: {version!r}")
         kwargs: dict[str, Any] = {
             field.name: payload[field.name]

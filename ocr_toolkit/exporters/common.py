@@ -21,8 +21,7 @@ from ocr_toolkit.models.result import (
 from ocr_toolkit.pipeline.writer import read_verified_result, result_status
 
 logger = logging.getLogger(__name__)
-_SIDECAR_SUFFIXES = (".manifest.json", "_manifest.json", "_metadata.json")
-_RUN_SUMMARY = re.compile(r"(?:run_[0-9a-f]{32}|metrics_[0-9]{8}_[0-9]{4})\.json")
+_RUN_SUMMARY = re.compile(r"run_[0-9a-f]{32}\.json")
 
 
 @dataclass(frozen=True)
@@ -74,7 +73,7 @@ def _is_page_json(name: str) -> bool:
     """Match JSON files while excluding the pipeline's bookkeeping files."""
     return (
         name.endswith(".json")
-        and not name.endswith(_SIDECAR_SUFFIXES)
+        and not name.endswith(".manifest.json")
         and _RUN_SUMMARY.fullmatch(name) is None
     )
 
@@ -137,31 +136,22 @@ def load_page(path: Path) -> ExportPage | None:
 
 
 def _read_page(path: Path) -> tuple[bytes, str] | None:
-    """Read page data and source name, honoring a manifest when present."""
+    """Read page data and source name, honoring a page manifest when present."""
     manifest_path = path.with_suffix(".manifest.json")
-    toolkit_manifest = manifest_path.is_file()
-    if not toolkit_manifest:
-        manifest_path = path.with_name(f"{path.stem}_manifest.json")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        if toolkit_manifest:
-            raise
         return path.read_bytes(), path.stem
 
     if not isinstance(manifest, dict):
         raise ValueError(f"Invalid page manifest: {manifest_path.name}")
-    if toolkit_manifest and manifest.get("schema_version") != 1:
+    if manifest.get("schema_version") != 1:
         raise ValueError(f"Unsupported manifest schema: {manifest_path.name}")
     if manifest.get("status") != "ok":
         return None
 
-    if toolkit_manifest:
-        source = manifest.get("source")
-        source_path = source.get("path") if isinstance(source, dict) else None
-        content = read_verified_result(path, manifest.get("result_sha256"))
-    else:
-        source_path = manifest.get("source_path")
-        content = path.read_bytes()
+    source = manifest.get("source")
+    source_path = source.get("path") if isinstance(source, dict) else None
+    content = read_verified_result(path, manifest.get("result_sha256"))
     name = PureWindowsPath(source_path).name if isinstance(source_path, str) else ""
     return content, name or path.stem

@@ -72,7 +72,7 @@ def to_alto_xml(
     print_space = ET.SubElement(
         page, "PrintSpace", {"HPOS": "0", "VPOS": "0", **page_size}
     )
-    block_types = _DOTS_MOCR_BLOCK_TYPES if model in (None, "dots.mocr") else {}
+    block_types = _DOTS_MOCR_BLOCK_TYPES if model == "dots.mocr" else {}
     dropped = 0
     for index, cell in enumerate(result.cells or [], start=1):
         x0, y0, x1, y1 = cell["bbox"]

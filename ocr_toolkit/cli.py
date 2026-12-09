@@ -36,12 +36,6 @@ def ocr_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--server-url", default="http://localhost:8000/v1")
     parser.add_argument("--infer-concurrency", type=int, default=1)
-    parser.add_argument(
-        "--queue-depth",
-        type=int,
-        default=32,
-        help="Deprecated. Accepted for compatibility with existing scripts.",
-    )
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--max-completion-tokens", type=int, default=8192)
@@ -184,7 +178,6 @@ def _run_ocr(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             raise ValueError("max_pixels must be positive")
         config = PipelineConfig(
             infer_concurrency=args.infer_concurrency,
-            queue_depth=args.queue_depth,
             temperature=args.temperature,
             top_p=args.top_p,
             max_completion_tokens=args.max_completion_tokens,

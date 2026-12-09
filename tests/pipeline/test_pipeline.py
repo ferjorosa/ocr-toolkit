@@ -108,7 +108,7 @@ async def test_batch_preserves_names_and_bounds_concurrency(tmp_path):
         Pipeline(
             parser,
             outputs,
-            config=PipelineConfig(infer_concurrency=2, queue_depth=1),
+            config=PipelineConfig(infer_concurrency=2),
         ).arun(inputs)
     )
     try:
@@ -234,11 +234,7 @@ async def test_changed_inputs_or_processing_settings_are_reprocessed(tmp_path, c
     summary = await Pipeline(
         unchanged,
         outputs,
-        config=replace(
-            config,
-            infer_concurrency=3,
-            queue_depth=1,
-        ),
+        config=replace(config, infer_concurrency=3),
     ).arun(inputs)
     assert summary.resumed == 1
     assert unchanged.calls == 0
@@ -286,10 +282,7 @@ async def test_resume_policies_respect_saved_result_quality(
     assert summary.resumed == summary.skipped == (1 if resumes else 0)
 
 
-@pytest.mark.parametrize("legacy_manifest", [False, True])
-async def test_oversize_policy_changes_only_affect_oversized_pages(
-    tmp_path, legacy_manifest
-):
+async def test_oversize_policy_changes_only_affect_oversized_pages(tmp_path):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
     make_image(inputs / "large.png", size=(160, 120))
@@ -301,10 +294,6 @@ async def test_oversize_policy_changes_only_affect_oversized_pages(
 
     small_result = outputs / "page.png.json"
     small_manifest = outputs / "page.png.manifest.json"
-    if legacy_manifest:
-        manifest = json.loads(small_manifest.read_bytes())
-        manifest["configuration"]["generation"]["on_oversize"] = "skip"
-        small_manifest.write_text(json.dumps(manifest), encoding="utf-8")
     saved_result = small_result.read_bytes()
     saved_manifest = small_manifest.read_bytes()
 

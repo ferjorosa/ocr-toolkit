@@ -35,7 +35,7 @@ The command recursively discovers JPEG, PNG, and TIFF page images. Configure the
 uv run ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
 ```
 
-The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, and retry settings. `--infer-concurrency` limits the number of active page workers. The deprecated `--queue-depth` option is accepted for compatibility with existing scripts.
+The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, and retry settings. `--infer-concurrency` limits the number of active page workers.
 
 ### Output layout
 
@@ -140,7 +140,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Page JSON includes a schema version, model identifier, page dimensions, layout blocks, the raw response, and token usage. Inspect `filtered`, `error`, and `finish_reason` to identify parsing failures or truncated responses. The loader also accepts unversioned page JSON and additional page metadata.
+Page JSON includes a schema version, model identifier, page dimensions, layout blocks, the raw response, and token usage. Inspect `filtered`, `error`, and `finish_reason` to identify parsing failures or truncated responses. The loader ignores additional page metadata fields.
 
 `parse` borrows the image for the duration of the call. `parse_owned` transfers image ownership to the parser, allowing it to release pixels after encoding. Parsers close their own encoding pools. Supplied pools and clients remain caller-owned unless client ownership is explicitly transferred with `owns_client=True`.
 

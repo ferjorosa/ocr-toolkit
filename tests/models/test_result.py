@@ -10,6 +10,7 @@ from ocr_toolkit.models.result import ParseResult, validate_block
 
 def page_payload():
     return {
+        "schema_version": 1,
         "cells": [{"bbox": [0, 0, 100, 80], "category": "Text", "text": "España"}],
         "raw_response": "raw model output",
         "filtered": False,
@@ -30,7 +31,7 @@ def test_versioned_json_roundtrip_preserves_page_and_model():
     assert ParseResult.from_json(text) == result
 
 
-def test_unversioned_page_loads_with_missing_optional_fields():
+def test_versioned_page_loads_with_missing_optional_fields():
     payload = page_payload()
     for name in ("model_id", "total_prompt_tokens", "total_completion_tokens"):
         payload.pop(name)
@@ -42,14 +43,17 @@ def test_unversioned_page_loads_with_missing_optional_fields():
 
 def test_extra_page_metadata_is_accepted():
     payload = page_payload()
-    payload["schema_version"] = 1
     payload["processing_metadata"] = {"source": "page.png"}
     assert ParseResult.from_dict(payload).model_id == "dots.mocr"
 
 
-@pytest.mark.parametrize("version", [2, "1", True])
+@pytest.mark.parametrize("version", [None, 0, 2, "1", True])
 def test_unsupported_or_invalid_schema_version_rejected(version):
-    payload = {**page_payload(), "schema_version": version}
+    payload = page_payload()
+    if version is None:
+        payload.pop("schema_version")
+    else:
+        payload["schema_version"] = version
     with pytest.raises(ValueError, match="schema version"):
         ParseResult.from_dict(payload)
 

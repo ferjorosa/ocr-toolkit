@@ -112,8 +112,6 @@ def test_cli_generates_json_reports_partial_failure_and_resumes(
         "custom-alias",
         "--infer-concurrency",
         "2",
-        "--queue-depth",
-        "1",
         "--max-retries",
         "0",
         "--on-oversize",
@@ -165,7 +163,7 @@ def test_cli_closes_parser_once(tmp_path, monkeypatch, construction_fails):
 
 
 @pytest.mark.parametrize(
-    "arguments", [["--queue-depth", "0"], ["--temperature", "nan"]]
+    "arguments", [["--infer-concurrency", "0"], ["--temperature", "nan"]]
 )
 def test_invalid_batch_settings_fail_before_creating_output(tmp_path, arguments):
     output = tmp_path / "out"

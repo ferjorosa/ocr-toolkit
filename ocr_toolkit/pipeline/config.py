@@ -15,8 +15,6 @@ class PipelineConfig:
     """Concurrency, generation parameters, and image selection for a batch."""
 
     infer_concurrency: int = 1
-    # Deprecated. Accepted for compatibility with existing callers.
-    queue_depth: int = 32
     temperature: float = 0.1
     top_p: float = 1.0
     max_completion_tokens: int = 8192
@@ -25,7 +23,7 @@ class PipelineConfig:
 
     def __post_init__(self) -> None:
         """Reject invalid execution settings before starting work."""
-        for name in ("infer_concurrency", "queue_depth", "max_completion_tokens"):
+        for name in ("infer_concurrency", "max_completion_tokens"):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
