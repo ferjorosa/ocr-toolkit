@@ -108,7 +108,7 @@ async def test_batch_preserves_names_and_bounds_concurrency(tmp_path):
         Pipeline(
             parser,
             outputs,
-            config=PipelineConfig(infer_concurrency=2, queue_depth=1),
+            config=PipelineConfig(infer_concurrency=2),
         ).arun(inputs)
     )
     try:
@@ -119,7 +119,7 @@ async def test_batch_preserves_names_and_bounds_concurrency(tmp_path):
     assert (summary.total, summary.succeeded, summary.failed) == (4, 4, 0)
     assert (summary.prompt_tokens, summary.completion_tokens) == (8, 12)
     assert parser.peak == 2
-    assert parser.closed
+    assert not parser.closed
     for spec in discover(inputs):
         saved = outputs / (spec.relative_path.as_posix() + ".json")
         result = ParseResult.from_json(saved.read_text(encoding="utf-8"))
@@ -129,42 +129,47 @@ async def test_batch_preserves_names_and_bounds_concurrency(tmp_path):
     assert saved_summary == summary.to_dict()
 
 
-async def test_empty_and_invalid_directories_close_parser(tmp_path):
+async def test_empty_and_invalid_directories_preserve_parser(tmp_path):
     parser = ScriptedParser()
     summary = await Pipeline(parser, tmp_path / "out").arun(tmp_path)
     assert summary.total == summary.succeeded == 0
-    assert parser.closed
+    assert not parser.closed
     invalid = ScriptedParser()
     pipeline = Pipeline(invalid, tmp_path / "out")
     with pytest.raises(NotADirectoryError):
         await pipeline.arun(tmp_path / "missing")
-    assert invalid.closed
-    with pytest.raises(RuntimeError, match="run only once"):
-        await pipeline.arun(tmp_path)
+    assert not invalid.closed
+    empty = await pipeline.arun(tmp_path)
+    assert empty.total == empty.succeeded == 0
+    assert not invalid.closed
 
 
-def test_pipeline_reuse_preserves_completed_output(tmp_path):
+def test_pipeline_can_be_reused_across_runs(tmp_path):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
     parser = ScriptedParser()
-    pipeline = Pipeline(parser, outputs, config=PipelineConfig(resume="none"))
+    pipeline = Pipeline(parser, outputs)
 
-    summary = pipeline.run(inputs)
-    assert summary.succeeded == 1
+    first = pipeline.run(inputs)
+    assert (first.succeeded, first.resumed) == (1, 0)
+    assert not parser.closed
     result = outputs / "page.png.json"
     manifest = outputs / "page.png.manifest.json"
     saved_result, saved_manifest = result.read_bytes(), manifest.read_bytes()
 
-    with pytest.raises(RuntimeError, match="run only once"):
-        pipeline.run(inputs)
-
+    second = pipeline.run(inputs)
+    assert (second.succeeded, second.resumed) == (0, 1)
+    assert not parser.closed
     assert result.read_bytes() == saved_result
     assert manifest.read_bytes() == saved_manifest
-    assert list(outputs.glob("run_*.json")) == [outputs / f"run_{summary.run_id}.json"]
+    assert {path.name for path in outputs.glob("run_*.json")} == {
+        f"run_{first.run_id}.json",
+        f"run_{second.run_id}.json",
+    }
     assert parser.calls == 1
 
 
-async def test_overlapping_pipeline_call_does_not_close_active_parser(
+async def test_overlapping_pipeline_call_is_blocked_without_closing_parser(
     tmp_path, monkeypatch
 ):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
@@ -178,7 +183,7 @@ async def test_overlapping_pipeline_call_does_not_close_active_parser(
 
     try:
         await asyncio.wait_for(parser.started.wait(), timeout=5)
-        with pytest.raises(RuntimeError, match="run only once"):
+        with pytest.raises(Timeout):
             await pipeline.arun(inputs)
         close.assert_not_awaited()
     finally:
@@ -186,7 +191,7 @@ async def test_overlapping_pipeline_call_does_not_close_active_parser(
         summary = await running
 
     assert summary.succeeded == parser.calls == 1
-    close.assert_awaited_once()
+    close.assert_not_awaited()
 
 
 @pytest.mark.parametrize("outcome", ["raise", "filtered", "length"])
@@ -229,11 +234,7 @@ async def test_changed_inputs_or_processing_settings_are_reprocessed(tmp_path, c
     summary = await Pipeline(
         unchanged,
         outputs,
-        config=replace(
-            config,
-            infer_concurrency=3,
-            queue_depth=1,
-        ),
+        config=replace(config, infer_concurrency=3),
     ).arun(inputs)
     assert summary.resumed == 1
     assert unchanged.calls == 0
@@ -281,10 +282,7 @@ async def test_resume_policies_respect_saved_result_quality(
     assert summary.resumed == summary.skipped == (1 if resumes else 0)
 
 
-@pytest.mark.parametrize("legacy_manifest", [False, True])
-async def test_oversize_policy_changes_only_affect_oversized_pages(
-    tmp_path, legacy_manifest
-):
+async def test_oversize_policy_changes_only_affect_oversized_pages(tmp_path):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
     make_image(inputs / "large.png", size=(160, 120))
@@ -296,10 +294,6 @@ async def test_oversize_policy_changes_only_affect_oversized_pages(
 
     small_result = outputs / "page.png.json"
     small_manifest = outputs / "page.png.manifest.json"
-    if legacy_manifest:
-        manifest = json.loads(small_manifest.read_bytes())
-        manifest["configuration"]["generation"]["on_oversize"] = "skip"
-        small_manifest.write_text(json.dumps(manifest), encoding="utf-8")
     saved_result = small_result.read_bytes()
     saved_manifest = small_manifest.read_bytes()
 
@@ -352,11 +346,11 @@ async def test_another_run_cannot_write_the_same_output_root(tmp_path):
     with FileLock(outputs / ".ocr-toolkit.lock", timeout=0):
         with pytest.raises(Timeout):
             await Pipeline(parser, outputs).arun(tmp_path / "in")
-    assert parser.closed
+    assert not parser.closed
     assert parser.calls == 0
 
 
-async def test_cancellation_closes_resources_and_leaves_page_retryable(tmp_path):
+async def test_cancellation_preserves_parser_and_leaves_page_retryable(tmp_path):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
     parser = ScriptedParser()
@@ -367,13 +361,11 @@ async def test_cancellation_closes_resources_and_leaves_page_retryable(tmp_path)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert parser.closed
+    assert not parser.closed
     run = next(outputs.glob("run_*.json"))
     assert json.loads(run.read_text())["interrupted"]
     parser.release.set()
-    with pytest.raises(RuntimeError, match="run only once"):
-        await pipeline.arun(inputs)
-    summary = await Pipeline(ScriptedParser(), outputs).arun(inputs)
+    summary = await pipeline.arun(inputs)
     assert summary.succeeded == 1
 
 
@@ -459,7 +451,7 @@ async def test_cancelled_decoder_releases_its_image_before_returning(
             await task
         with pytest.raises(ValueError, match="closed image"):
             rendered.getpixel((0, 0))
-        assert parser.closed
+        assert not parser.closed
         assert parser.calls == 0
     finally:
         release.set()

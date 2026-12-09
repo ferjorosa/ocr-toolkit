@@ -7,8 +7,8 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ocr_toolkit import ParseResult
-from ocr_toolkit.alto import to_alto_xml
 from ocr_toolkit.cli import alto_main
+from ocr_toolkit.exporters import to_alto_xml
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
 
 NS = {"a": "http://www.loc.gov/standards/alto/ns-v3#"}
@@ -59,7 +59,6 @@ def test_cli_applies_box_policy_to_saved_json(tmp_path, capsys, policy, page_res
     page = tmp_path / "page.json"
     document = tmp_path / "page.xml"
     payload = page_result.to_dict()
-    payload.pop("schema_version")
     payload["cells"].extend(
         [
             {"category": "Text", "bbox": [-1, 0, 1, 10], "text": "out of bounds"},

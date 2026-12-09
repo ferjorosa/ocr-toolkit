@@ -157,15 +157,17 @@ async def test_pipeline_retries_malformed_object_with_nested_empty_array(tmp_pat
     client = _mock_client(malformed)
     client.configuration.return_value = {}
 
-    first = await Pipeline(DotsMOCRParser(client), outputs).arun(inputs)
-    saved = outputs / "page.png.json"
-    diagnostic = ParseResult.from_json(saved.read_text(encoding="utf-8"))
-    assert (first.failed, first.succeeded) == (1, 0)
-    assert diagnostic.filtered and diagnostic.cells is None
-    assert diagnostic.raw_response == malformed
+    async with DotsMOCRParser(client) as parser:
+        pipeline = Pipeline(parser, outputs)
+        first = await pipeline.arun(inputs)
+        saved = outputs / "page.png.json"
+        diagnostic = ParseResult.from_json(saved.read_text(encoding="utf-8"))
+        assert (first.failed, first.succeeded) == (1, 0)
+        assert diagnostic.filtered and diagnostic.cells is None
+        assert diagnostic.raw_response == malformed
 
-    client.infer.return_value = replace(client.infer.return_value, text="[]")
-    retry = await Pipeline(DotsMOCRParser(client), outputs).arun(inputs)
+        client.infer.return_value = replace(client.infer.return_value, text="[]")
+        retry = await pipeline.arun(inputs)
     assert (retry.resumed, retry.succeeded) == (0, 1)
     assert ParseResult.from_json(saved.read_text(encoding="utf-8")).cells == []
 

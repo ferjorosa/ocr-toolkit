@@ -35,7 +35,7 @@ The command recursively discovers JPEG, PNG, and TIFF page images. Configure the
 uv run ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
 ```
 
-The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, and retry settings. `--infer-concurrency` limits the number of active page workers. The deprecated `--queue-depth` option is accepted for compatibility with existing scripts.
+The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, and retry settings. `--infer-concurrency` limits the number of active page workers.
 
 ### Output layout
 
@@ -76,7 +76,7 @@ Images exceeding the model's pixel budget are skipped by default and reconsidere
 - `2` indicates invalid command arguments.
 - `130` indicates interruption.
 
-For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. Call `await Pipeline(parser, output_dir, config=config).arun(input_dir)` within an existing event loop, or use `Pipeline(...).run(input_dir)` from synchronous code. Each `Pipeline` instance runs once and closes its parser when the run ends, including empty, failed, and interrupted runs. Create a new pipeline with a fresh parser for subsequent runs. Inference clients retain their configured ownership.
+For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. `Pipeline` borrows its parser and leaves parser and client lifecycle management to the caller. Use `async with create_parser(...) as parser:` around `await Pipeline(parser, output_dir, config=config).arun(input_dir)` within an existing event loop, or call `Pipeline(...).run(input_dir)` from synchronous code and close the parser afterward. A `Pipeline` instance can be reused across sequential runs.
 
 ## ALTO export
 
@@ -91,7 +91,7 @@ uv run alto --input ./output --output ./alto --on-invalid-box drop-box
 
 The command reports counts of exported, dropped, skipped, and failed pages. It skips failed and truncated OCR results and verifies the result hash when a Toolkit page manifest is present. Source JSON and images stay intact. If a page is skipped or dropped on a rerun, any existing XML for it remains in place. Use a fresh output directory to apply a stricter policy to the entire export.
 
-Use `ocr_toolkit.alto.to_alto_xml(result, source_image_filename="page.jpg")` to export a single `ParseResult` in Python. It returns `None` if the bounding-box policy drops the document. The XML uses block-level geometry and preserves the recognized text inside table blocks.
+Use `ocr_toolkit.exporters.to_alto_xml(result, source_image_filename="page.jpg")` to export a single `ParseResult` in Python. It returns `None` if the bounding-box policy drops the document. The XML uses block-level geometry and preserves the recognized text inside table blocks.
 
 ## Plain-text export
 
@@ -106,7 +106,7 @@ By default, the exporter includes headers, footers, and line-break hyphens. `--e
 
 The command reports counts of exported, empty, skipped, and failed pages. It skips failed or truncated OCR results and verifies the result hash when a Toolkit page manifest is present. Bounding boxes do not affect text export. Pages with no exportable text leave any existing TXT file in place.
 
-Use `ocr_toolkit.text.to_plain_text(result)` to render a `ParseResult` in Python.
+Use `ocr_toolkit.exporters.to_plain_text(result)` to render a `ParseResult` in Python.
 
 ## Python usage
 
@@ -140,7 +140,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Page JSON includes a schema version, model identifier, page dimensions, layout blocks, the raw response, and token usage. Inspect `filtered`, `error`, and `finish_reason` to identify parsing failures or truncated responses. The loader also accepts unversioned page JSON and additional page metadata.
+Page JSON includes a schema version, model identifier, page dimensions, layout blocks, the raw response, and token usage. Inspect `filtered`, `error`, and `finish_reason` to identify parsing failures or truncated responses. The loader ignores additional page metadata fields.
 
 `parse` borrows the image for the duration of the call. `parse_owned` transfers image ownership to the parser, allowing it to release pixels after encoding. Parsers close their own encoding pools. Supplied pools and clients remain caller-owned unless client ownership is explicitly transferred with `owns_client=True`.
 

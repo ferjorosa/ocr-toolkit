@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from ocr_toolkit.cli import txt_main
+from ocr_toolkit.exporters import to_plain_text
 from ocr_toolkit.models.result import ParseResult
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
-from ocr_toolkit.text import to_plain_text
 
 
 @pytest.fixture
@@ -44,12 +44,9 @@ def test_plain_text_preserves_order_and_makes_cleanup_optional(page_result):
     ) == ("électrique et franco-espagnol\n\nrevue\n")
 
 
-def test_single_legacy_page_exports_text_with_malformed_boxes(
-    tmp_path, capsys, page_result
-):
+def test_single_page_exports_text_with_malformed_boxes(tmp_path, capsys, page_result):
     path = tmp_path / "page.json"
     payload = page_result.to_dict()
-    payload.pop("schema_version")
     payload["cells"][1]["bbox"] = [12, 4]
     del payload["cells"][2]["bbox"]
     path.write_text(json.dumps(payload), encoding="utf-8")

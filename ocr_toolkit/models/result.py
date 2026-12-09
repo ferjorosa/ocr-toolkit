@@ -38,17 +38,21 @@ def validate_bbox(bbox: object) -> list[float]:
     return coordinates
 
 
-def validate_block(value: object) -> LayoutBlock:
-    """Validate a block and normalize its coordinates into JSON numbers."""
+def validate_block_content(value: object) -> dict[str, Any]:
+    """Validate a layout block's structure, category, and optional text."""
     if not isinstance(value, dict):
         raise ValueError("Each layout block must be an object")
-    coordinates = validate_bbox(value.get("bbox"))
     if not isinstance(value.get("category"), str) or not value["category"].strip():
         raise ValueError("A layout block must have a nonempty category")
     if "text" in value and not isinstance(value["text"], str):
         raise ValueError("Layout block text must be a string")
-    block = value.copy()
-    block["bbox"] = coordinates
+    return value.copy()
+
+
+def validate_block(value: object) -> LayoutBlock:
+    """Validate a block and normalize its coordinates into JSON numbers."""
+    block = validate_block_content(value)
+    block["bbox"] = validate_bbox(block.get("bbox"))
     return cast(LayoutBlock, block)
 
 
@@ -61,7 +65,6 @@ class ParseResult:
     An empty list represents a successfully parsed page without layout blocks.
     ``finish_reason`` preserves truncation and other server stop reasons.
     ``error`` describes parsing failures while ``raw_response`` retains evidence.
-    Legacy files can have an unknown ``model_id``.
     """
 
     cells: list[LayoutBlock] | None
@@ -116,11 +119,11 @@ class ParseResult:
 
     @classmethod
     def from_dict(cls, payload: object) -> ParseResult:
-        """Load version 1 or legacy unversioned page JSON, allowing extra metadata."""
+        """Load a version 1 page JSON object, allowing extra metadata."""
         if not isinstance(payload, dict):
             raise ValueError("A page result must be an object")
-        version = payload.get("schema_version", 0)
-        if type(version) is not int or version not in (0, cls.SCHEMA_VERSION):
+        version = payload.get("schema_version")
+        if type(version) is not int or version != cls.SCHEMA_VERSION:
             raise ValueError(f"Unsupported page schema version: {version!r}")
         kwargs: dict[str, Any] = {
             field.name: payload[field.name]

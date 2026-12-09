@@ -7,16 +7,15 @@ import asyncio
 import json
 import logging
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from ocr_toolkit.alto import InvalidBoxPolicy
-from ocr_toolkit.alto.batch import export_alto
+from ocr_toolkit.exporters import InvalidBoxPolicy, export_alto, export_text
 from ocr_toolkit.inference import VLLMClient
 from ocr_toolkit.models.registry import create_parser, get_model, supported_models
 from ocr_toolkit.pipeline import Pipeline, PipelineConfig, RunSummary
 from ocr_toolkit.pipeline.config import OversizeMode, ResumeMode
-from ocr_toolkit.text import export_text
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +37,6 @@ def ocr_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--server-url", default="http://localhost:8000/v1")
     parser.add_argument("--infer-concurrency", type=int, default=1)
-    parser.add_argument(
-        "--queue-depth",
-        type=int,
-        default=32,
-        help="Deprecated. Accepted for compatibility with existing scripts.",
-    )
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--max-completion-tokens", type=int, default=8192)
@@ -85,7 +78,16 @@ def alto_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
-    return _run_alto(args, parser)
+    return _run_export(
+        "ALTO",
+        parser,
+        args.verbose,
+        lambda: export_alto(
+            args.input,
+            args.output,
+            on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
+        ),
+    )
 
 
 def txt_main(argv: list[str] | None = None) -> int:
@@ -112,23 +114,17 @@ def txt_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
-    try:
-        summary = export_text(
+    return _run_export(
+        "TXT",
+        parser,
+        args.verbose,
+        lambda: export_text(
             args.input,
             args.output,
             exclude_headers_footers=args.exclude_headers_footers,
             dehyphenate=args.dehyphenate,
-        )
-    except ValueError as error:
-        parser.error(str(error))
-    except KeyboardInterrupt:
-        logger.warning("TXT export interrupted")
-        return 130
-    except OSError as error:
-        logger.error("TXT export stopped: %s", error, exc_info=args.verbose)
-        return 1
-    print(json.dumps(summary))
-    return int(summary["failed"] > 0)
+        ),
+    )
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -150,29 +146,26 @@ async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
         options = {}
         if args.max_pixels is not None:
             options["max_pixels"] = args.max_pixels
-        parser = create_parser(model.name, client, **options)
-        try:
+        async with create_parser(model.name, client, **options) as parser:
             pipeline = Pipeline(parser, args.output or args.input, config=config)
-        except BaseException:
-            await parser.aclose()
-            raise
-        return await pipeline.arun(args.input)
+            return await pipeline.arun(args.input)
 
 
-def _run_alto(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+def _run_export(
+    name: str,
+    parser: argparse.ArgumentParser,
+    verbose: bool,
+    run: Callable[[], dict[str, int]],
+) -> int:
     try:
-        summary = export_alto(
-            args.input,
-            args.output,
-            on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
-        )
+        summary = run()
     except ValueError as error:
         parser.error(str(error))
     except KeyboardInterrupt:
-        logger.warning("ALTO export interrupted")
+        logger.warning("%s export interrupted", name)
         return 130
     except OSError as error:
-        logger.error("ALTO export stopped: %s", error, exc_info=args.verbose)
+        logger.error("%s export stopped: %s", name, error, exc_info=verbose)
         return 1
     print(json.dumps(summary))
     return int(summary["failed"] > 0)
@@ -190,7 +183,6 @@ def _run_ocr(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             raise ValueError("max_pixels must be positive")
         config = PipelineConfig(
             infer_concurrency=args.infer_concurrency,
-            queue_depth=args.queue_depth,
             temperature=args.temperature,
             top_p=args.top_p,
             max_completion_tokens=args.max_completion_tokens,
