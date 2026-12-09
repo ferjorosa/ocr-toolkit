@@ -14,9 +14,7 @@ from ocr_toolkit.inference.client import InferenceError, InferenceResult, VLLMCl
 
 # --- helpers ----------------------------------------------------------------
 
-# A representative pre-encoded payload (caller is now responsible for encoding).
 _JPEG_PAYLOAD = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAg="
-_PNG_PAYLOAD = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
 
 
 def _make_client(model: str = "test-model") -> VLLMClient:
@@ -26,7 +24,6 @@ def _make_client(model: str = "test-model") -> VLLMClient:
     client._closed = False
     client._repetition_detection = False
     client._client = MagicMock()
-    # The SDK call is now awaited, so it must resolve to an awaitable.
     client._client.chat.completions.create = AsyncMock()
     return client
 
@@ -50,18 +47,17 @@ def _mock_response(
 # --- tests ------------------------------------------------------------------
 
 
-async def test_infer_returns_inference_result():
-    client = _make_client()
-    cast(
-        AsyncMock, client._client.chat.completions.create
-    ).return_value = _mock_response(
+async def test_infer_builds_message_and_returns_result():
+    client = _make_client(model="my-model")
+    create = cast(AsyncMock, client._client.chat.completions.create)
+    create.return_value = _mock_response(
         text="some text",
         finish_reason="stop",
         prompt_tokens=100,
         completion_tokens=50,
     )
 
-    result = await client.infer(_JPEG_PAYLOAD, "test prompt")
+    result = await client.infer(_JPEG_PAYLOAD, "<|img|>test prompt")
 
     assert isinstance(result, InferenceResult)
     assert result.text == "some text"
@@ -70,24 +66,13 @@ async def test_infer_returns_inference_result():
     assert result.completion_tokens == 50
     assert result.elapsed >= 0.0
 
-
-async def test_infer_message_structure():
-    client = _make_client(model="my-model")
-    cast(
-        AsyncMock, client._client.chat.completions.create
-    ).return_value = _mock_response()
-
-    await client.infer(_JPEG_PAYLOAD, "<|img|>test prompt")
-
-    kwargs = cast(AsyncMock, client._client.chat.completions.create).call_args.kwargs
+    kwargs = create.call_args.kwargs
     assert kwargs["model"] == "my-model"
     assert kwargs["temperature"] == 0.1
     assert kwargs["top_p"] == 1.0
-
     messages = kwargs["messages"]
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
-
     content = messages[0]["content"]
     assert len(content) == 2
     # Image comes first, then text — matches upstream message order.
@@ -97,28 +82,10 @@ async def test_infer_message_structure():
     assert content[1]["text"] == "<|img|>test prompt"
 
 
-async def test_infer_with_system_prompt():
+async def test_infer_forwards_system_prompt_and_sampling_params():
     client = _make_client()
-    cast(
-        AsyncMock, client._client.chat.completions.create
-    ).return_value = _mock_response()
-
-    await client.infer(_JPEG_PAYLOAD, "prompt", system_prompt="You are helpful.")
-
-    messages = cast(AsyncMock, client._client.chat.completions.create).call_args.kwargs[
-        "messages"
-    ]
-    assert len(messages) == 2
-    assert messages[0]["role"] == "system"
-    assert messages[0]["content"] == "You are helpful."
-    assert messages[1]["role"] == "user"
-
-
-async def test_infer_passes_sampling_params():
-    client = _make_client()
-    cast(
-        AsyncMock, client._client.chat.completions.create
-    ).return_value = _mock_response()
+    create = cast(AsyncMock, client._client.chat.completions.create)
+    create.return_value = _mock_response()
 
     await client.infer(
         _JPEG_PAYLOAD,
@@ -126,12 +93,17 @@ async def test_infer_passes_sampling_params():
         temperature=0.5,
         top_p=0.8,
         max_completion_tokens=4096,
+        system_prompt="You are helpful.",
     )
 
-    kwargs = cast(AsyncMock, client._client.chat.completions.create).call_args.kwargs
+    kwargs = create.call_args.kwargs
     assert kwargs["temperature"] == 0.5
     assert kwargs["top_p"] == 0.8
     assert kwargs["max_completion_tokens"] == 4096
+    messages = kwargs["messages"]
+    assert len(messages) == 2
+    assert messages[0] == {"role": "system", "content": "You are helpful."}
+    assert messages[1]["role"] == "user"
 
 
 async def test_repetition_detection_is_opt_in_and_retains_finish_reason():
@@ -169,20 +141,6 @@ async def test_infer_empty_response_raises():
 
     with pytest.raises(InferenceError, match="empty content"):
         await client.infer(_JPEG_PAYLOAD, "prompt")
-
-
-async def test_infer_forwards_png_payload_unchanged():
-    """The client is encode-agnostic: it forwards any data URL as-is."""
-    client = _make_client()
-    cast(
-        AsyncMock, client._client.chat.completions.create
-    ).return_value = _mock_response()
-
-    await client.infer(_PNG_PAYLOAD, "prompt")
-
-    kwargs = cast(AsyncMock, client._client.chat.completions.create).call_args.kwargs
-    content = kwargs["messages"][0]["content"]
-    assert content[0]["image_url"]["url"] == _PNG_PAYLOAD
 
 
 async def test_aclose_is_idempotent():

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -33,9 +32,8 @@ async def test_owned_image_closed_before_inference_preserves_dimensions(response
 
     client = MagicMock()
     client.infer = AsyncMock(side_effect=infer)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        parser = DotsMOCRParser(client, max_pixels=160000, encode_executor=pool)
-        result = await parser.parse_owned(image)
+    parser = DotsMOCRParser(client, max_pixels=160000)
+    result = await parser.parse_owned(image)
     assert (result.page_width, result.page_height) == (800, 600)
     if response == "cells":
         assert result.cells is not None
@@ -47,68 +45,79 @@ async def test_owned_image_closed_before_inference_preserves_dimensions(response
         assert result.filtered
 
 
-async def test_cancellation_keeps_queued_cleanup_job_alive():
+async def test_owned_image_closed_after_cancelled_parse(monkeypatch):
     image = Image.new("RGB", (80, 60))
     started = threading.Event()
     release = threading.Event()
-    pool = ThreadPoolExecutor(max_workers=1)
-
-    def block():
-        started.set()
-        release.wait(5)
-
-    pool.submit(block)
-    assert await asyncio.to_thread(started.wait, 5)
+    finished = threading.Event()
     client = MagicMock()
     client.infer = AsyncMock()
-    parser = DotsMOCRParser(client, encode_executor=pool)
+    parser = DotsMOCRParser(client)
+    original = parser._preprocess_owned
+
+    def preprocess_owned(img):
+        started.set()
+        assert release.wait(5)
+        try:
+            return original(img)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(parser, "_preprocess_owned", preprocess_owned)
     try:
         task = asyncio.create_task(parser.parse_owned(image))
-        await asyncio.sleep(0)  # Queue preprocessing behind the blocking job.
+        assert await asyncio.to_thread(started.wait, 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert image.getpixel((0, 0)) == (0, 0, 0)
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+        assert_closed(image)
+        client.infer.assert_not_awaited()
     finally:
         release.set()
-        await asyncio.to_thread(pool.shutdown, wait=True)
-    assert_closed(image)
-    client.infer.assert_not_awaited()
+        image.close()
 
 
 async def test_borrowed_image_remains_usable():
     image = Image.new("RGB", (80, 60), "red")
     client = MagicMock()
     client.infer = AsyncMock(return_value=InferenceResult("[]", "stop", 1, 1, 0.1))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        parser = DotsMOCRParser(client, encode_executor=pool)
-        await parser.parse(image)
+    parser = DotsMOCRParser(client)
+    await parser.parse(image)
     assert image.getpixel((0, 0)) == (255, 0, 0)
     assert image.size == (80, 60)
     image.close()
 
 
-@pytest.mark.parametrize("fail", [False, True])
-def test_resized_temporary_closed_after_encoding(monkeypatch, fail):
-    from ocr_toolkit.models.dots_mocr import parser as module
+async def test_borrowed_image_safe_after_cancelled_parse(monkeypatch):
+    client = MagicMock()
+    client.infer = AsyncMock(return_value=InferenceResult("[]", "stop", 1, 1, 0.1))
+    parser = DotsMOCRParser(client)
+    image = Image.new("RGB", (28, 28))
+    started = threading.Event()
+    release = threading.Event()
+    original = parser._preprocess
 
-    images = []
+    def preprocess(img):
+        started.set()
+        assert release.wait(5)
+        return original(img)
 
-    def encode(image, **kwargs):
-        images.append(image)
+    monkeypatch.setattr(parser, "_preprocess", preprocess)
+    try:
+        task = asyncio.create_task(parser.parse(image))
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         assert image.getpixel((0, 0)) == (0, 0, 0)
-        if fail:
-            raise RuntimeError("encoding failed")
-        return "payload"
-
-    monkeypatch.setattr(module, "encode_to_base64", encode)
-    parser = DotsMOCRParser(MagicMock())
-    with Image.new("RGB", (80, 60)) as image:
-        if fail:
-            with pytest.raises(RuntimeError, match="encoding failed"):
-                parser._preprocess(image)
-        else:
-            parser._preprocess(image)
-        assert image.getpixel((0, 0)) == (0, 0, 0)
-    assert len(images) == 1
-    assert_closed(images[0])
+        image.close()
+        client.infer.assert_not_awaited()
+    finally:
+        release.set()
+        image.close()

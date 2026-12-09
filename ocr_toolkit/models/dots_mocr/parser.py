@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 
 from PIL import Image
 
@@ -72,15 +72,14 @@ class DotsMOCRParser(Parser):
     structured layout cells with bboxes in the original image's coordinate
     space.
 
-    Preprocessing runs in a dedicated encoding executor while inference runs
-    asynchronously. The parser can own an executor or borrow one supplied by
-    its caller.
+    Preprocessing runs on the event loop's default thread-pool executor while
+    inference runs asynchronously.
 
     Parameters
     ----------
     client:
-        A persistent :class:`VLLMClient` instance.  Reused across every
-        :meth:`parse` call.
+        A persistent, caller-owned :class:`VLLMClient` instance. Reused across
+        every :meth:`parse` call.
     min_pixels:
         Minimum pixel count for ``smart_resize``.  Images smaller than this
         are upscaled so the model can read fine detail.
@@ -92,13 +91,6 @@ class DotsMOCRParser(Parser):
     image_format / image_quality:
         Encoding used when base64-encoding the resized image for the client.
         JPEG/85 by default.  Use ``image_format="PNG"`` for lossless edge cases.
-    encode_executor:
-        Thread pool for CPU-bound preprocessing.  If ``None``, a default
-        pool sized to the CPU count is created lazily on first use (fine for
-        standalone use); it is drained by ``aclose``. A supplied pool remains
-        owned by the caller.
-    owns_client:
-        Transfer ownership of the supplied client to this parser when True.
     """
 
     def __init__(  # noqa: D107
@@ -109,9 +101,6 @@ class DotsMOCRParser(Parser):
         image_factor: int = IMAGE_FACTOR,
         image_format: str = "JPEG",
         image_quality: int = 85,
-        encode_executor: ThreadPoolExecutor | None = None,
-        *,
-        owns_client: bool = False,
     ):
         if image_factor <= 0 or min_pixels < image_factor**2 or max_pixels < min_pixels:
             raise ValueError(
@@ -120,29 +109,11 @@ class DotsMOCRParser(Parser):
         if not 1 <= image_quality <= 100:
             raise ValueError("image_quality must be between 1 and 100")
         self._client = client
-        self._owns_client = owns_client
-        self._owns_encode_executor = encode_executor is None
-        self._close_task: asyncio.Task[None] | None = None
         self.min_pixels = min_pixels
         self.max_pixels = max_pixels
         self.image_factor = image_factor
         self.image_format = image_format
         self.image_quality = image_quality
-        self._encode_executor = encode_executor
-
-    @property
-    def encode_executor(self) -> ThreadPoolExecutor:
-        """The CPU-bound preprocessing pool, created lazily if unset."""
-        if self._close_task is not None:
-            raise RuntimeError("Parser is closed")
-        if self._encode_executor is None:
-            import os
-
-            self._encode_executor = ThreadPoolExecutor(
-                max_workers=max(1, os.cpu_count() or 4),
-                thread_name_prefix="ocr-encode",
-            )
-        return self._encode_executor
 
     @property
     def pixel_budget(self) -> int:
@@ -165,24 +136,6 @@ class DotsMOCRParser(Parser):
             ).hexdigest(),
         }
 
-    async def aclose(self) -> None:
-        """Drain owned resources once, including when a close waiter is cancelled."""
-        if self._close_task is None:
-            self._close_task = asyncio.create_task(self._close_resources())
-        try:
-            await asyncio.shield(self._close_task)
-        except asyncio.CancelledError:
-            await self._close_task
-            raise
-
-    async def _close_resources(self) -> None:
-        try:
-            if self._owns_encode_executor and self._encode_executor is not None:
-                await asyncio.to_thread(self._encode_executor.shutdown, wait=True)
-        finally:
-            if self._owns_client:
-                await self._client.aclose()
-
     async def parse(
         self,
         image: Image.Image,
@@ -195,9 +148,9 @@ class DotsMOCRParser(Parser):
         """
         Parse a single image and return structured layout cells.
 
-        Preprocessing (``smart_resize`` + resize + base64) runs on the
-        encode executor so the GIL-holding encode doesn't block the loop;
-        inference is :func:`await`ed on the event loop.
+        Preprocessing (``smart_resize`` + resize + base64) runs on the loop's
+        default executor so CPU-bound image work does not block the event loop;
+        inference is :func:`await`ed asynchronously.
 
         Parameters
         ----------
@@ -215,17 +168,13 @@ class DotsMOCRParser(Parser):
             Cells with bboxes in original-image pixel coordinates, or the raw
             response when parsing fails (``filtered=True``).
         """
-        if self._close_task is not None:
-            if close_image:
-                image.close()
-            raise RuntimeError("Parser is closed")
         loop = asyncio.get_running_loop()
         original_size = image.size
 
-        # --- preprocess: smart_resize + resize + base64 (on the encode pool) -
+        # --- preprocess: smart_resize + resize + base64 (off the event loop) -
         try:
             preprocessing = loop.run_in_executor(
-                self.encode_executor,
+                None,
                 self._preprocess_owned if close_image else self._preprocess,
                 image,
             )
@@ -241,10 +190,8 @@ class DotsMOCRParser(Parser):
                 preprocessing.add_done_callback(_consume_preprocessing_error)
             else:
                 # Borrowers may release their image as soon as this call returns.
-                try:
+                with suppress(Exception):
                     await preprocessing
-                except Exception:
-                    pass
             raise
 
         # --- inference (on the event loop) ----------------------------------
@@ -285,7 +232,7 @@ class DotsMOCRParser(Parser):
 
     def _preprocess(self, image: Image.Image) -> tuple[str, int, int]:
         """
-        CPU-bound preprocessing (runs on the encode executor).
+        CPU-bound preprocessing (runs off the event loop).
 
         Returns the base64 data-URL payload and the model-input dimensions
         ``(input_w, input_h)`` used, so the caller can rescale bboxes back.

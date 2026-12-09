@@ -27,14 +27,12 @@ async def test_registry_preserves_server_alias_and_parser_defaults():
     client.aclose.assert_not_awaited()
 
 
-async def test_registry_forwards_model_specific_options_and_ownership():
+async def test_registry_forwards_model_specific_options():
     client = AsyncMock(spec=VLLMClient)
-    async with create_parser(
-        "dots.mocr", client, max_pixels=160000, owns_client=True
-    ) as parser:
+    async with create_parser("dots.mocr", client, max_pixels=160000) as parser:
         assert isinstance(parser, DotsMOCRParser)
         assert parser.max_pixels == 160000
-    client.aclose.assert_awaited_once()
+    client.aclose.assert_not_awaited()
 
 
 def test_unknown_model_lists_supported_names():

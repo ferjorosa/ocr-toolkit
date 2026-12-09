@@ -49,7 +49,7 @@ def create_parser(name: str, client: VLLMClient, **options: Any) -> Parser:
     """
     Construct a parser using an independently configured inference client.
 
-    The caller owns the supplied client. Pass ``owns_client=True`` to transfer
-    its ownership to the parser. Model-specific options use the parser's defaults.
+    The caller retains ownership of the supplied client. Model-specific
+    options use the parser's defaults.
     """
     return get_model(name).parser_factory(client, **options)
