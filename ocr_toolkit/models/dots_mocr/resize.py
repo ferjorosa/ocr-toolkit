@@ -11,6 +11,7 @@ Qwen2.5-VL).
 from __future__ import annotations
 
 import math
+from itertools import product
 
 IMAGE_FACTOR = 28
 MIN_PIXELS = 3136
@@ -32,6 +33,38 @@ def _floor_by_factor(number: float, factor: int) -> int:
     return math.floor(number / factor) * factor
 
 
+def _fit_tight_pixel_budget(
+    height: int, width: int, factor: int, min_pixels: int, max_pixels: int
+) -> tuple[int, int]:
+    """Find the closest aspect ratio among neighboring factor multiples."""
+    scale = math.sqrt(max_pixels / (height * width))
+    scaled_height, scaled_width = height * scale, width * scale
+    heights = (
+        max(factor, _floor_by_factor(scaled_height, factor)),
+        _ceil_by_factor(scaled_height, factor),
+    )
+    widths = (
+        max(factor, _floor_by_factor(scaled_width, factor)),
+        _ceil_by_factor(scaled_width, factor),
+    )
+    candidates = (
+        (h, w) for h, w in product(heights, widths) if min_pixels <= h * w <= max_pixels
+    )
+    # Compare ratios on a log scale to penalize widening and narrowing equally.
+    aspect = math.log(height / width)
+    best = min(
+        candidates,
+        key=lambda size: abs(math.log(size[0] / size[1]) - aspect),
+        default=None,
+    )
+    if best is None:
+        raise ValueError(
+            "No nearby image dimensions fit between min_pixels and max_pixels "
+            "at this image factor"
+        )
+    return best
+
+
 def smart_resize(
     height: int,
     width: int,
@@ -46,7 +79,8 @@ def smart_resize(
     constrained within ``[min_pixels, max_pixels]``. Ported from dots.mocr's
     ``image_utils.py`` (originally from Qwen2.5-VL).
 
-    Returns ``(resized_height, resized_width)``.
+    Returns ``(resized_height, resized_width)``. Raises ``ValueError`` when
+    nearby factor-aligned dimensions cannot satisfy the pixel bounds.
     """
     if max(height, width) / min(height, width) > 200:
         raise ValueError(
@@ -74,4 +108,6 @@ def smart_resize(
         raise ValueError(
             "Image aspect ratio cannot fit max_pixels at this image factor"
         )
+    if h_bar * w_bar < min_pixels:
+        return _fit_tight_pixel_budget(height, width, factor, min_pixels, max_pixels)
     return h_bar, w_bar
