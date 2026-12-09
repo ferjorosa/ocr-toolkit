@@ -1,4 +1,4 @@
-"""Command-line image OCR against a running inference server."""
+"""Command-line batch OCR and ALTO export."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 from typing import cast
 
+from ocr_toolkit.alto import InvalidBoxPolicy
+from ocr_toolkit.alto.batch import export_alto
 from ocr_toolkit.inference import VLLMClient
 from ocr_toolkit.models.registry import create_parser, get_model, supported_models
 from ocr_toolkit.pipeline import Pipeline, PipelineConfig, RunSummary
@@ -20,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 def _arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="ocr-toolkit", description="OCR for page images."
+        prog="ocr-toolkit", description="OCR and ALTO export for page images."
     )
     commands = parser.add_subparsers(dest="command", required=True)
     ocr = commands.add_parser("ocr", help="Generate OCR JSON for an image directory.")
@@ -51,6 +53,20 @@ def _arguments() -> argparse.ArgumentParser:
         default="successful",
     )
     ocr.add_argument("--verbose", action="store_true")
+    alto = commands.add_parser("alto", help="Export OCR page JSON as ALTO XML.")
+    alto.add_argument(
+        "--input", type=Path, required=True, help="Page JSON file or directory."
+    )
+    alto.add_argument(
+        "--output", type=Path, help="Output directory. Defaults to the input directory."
+    )
+    alto.add_argument(
+        "--on-invalid-box",
+        choices=("drop-document", "drop-box"),
+        default="drop-document",
+        help="Drop the page's XML or only the invalid box (default: %(default)s).",
+    )
+    alto.add_argument("--verbose", action="store_true")
     return parser
 
 
@@ -75,9 +91,38 @@ async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run image OCR, returning 1 for failures and 2 for invalid arguments."""
+    """Run the selected command, returning 1 for failures and 2 for bad arguments."""
     parser = _arguments()
     args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(levelname)s %(message)s",
+    )
+    if args.command == "alto":
+        return _run_alto(args, parser)
+    return _run_ocr(args, parser)
+
+
+def _run_alto(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    try:
+        summary = export_alto(
+            args.input,
+            args.output,
+            on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    except KeyboardInterrupt:
+        logger.warning("ALTO export interrupted")
+        return 130
+    except OSError as error:
+        logger.error("ALTO export stopped: %s", error, exc_info=args.verbose)
+        return 1
+    print(json.dumps(summary))
+    return int(summary["failed"] > 0)
+
+
+def _run_ocr(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         if not args.input.is_dir():
             raise ValueError(f"Input is not a directory: {args.input}")
@@ -98,10 +143,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as error:
         parser.error(str(error))
-    logging.basicConfig(
-        level=logging.INFO if args.verbose else logging.WARNING,
-        format="%(levelname)s %(message)s",
-    )
     try:
         summary = asyncio.run(_run(args, config))
     except ValueError as error:
