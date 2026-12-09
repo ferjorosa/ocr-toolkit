@@ -38,17 +38,21 @@ def validate_bbox(bbox: object) -> list[float]:
     return coordinates
 
 
-def validate_block(value: object) -> LayoutBlock:
-    """Validate a block and normalize its coordinates into JSON numbers."""
+def validate_block_content(value: object) -> dict[str, Any]:
+    """Validate a layout block's structure, category, and optional text."""
     if not isinstance(value, dict):
         raise ValueError("Each layout block must be an object")
-    coordinates = validate_bbox(value.get("bbox"))
     if not isinstance(value.get("category"), str) or not value["category"].strip():
         raise ValueError("A layout block must have a nonempty category")
     if "text" in value and not isinstance(value["text"], str):
         raise ValueError("Layout block text must be a string")
-    block = value.copy()
-    block["bbox"] = coordinates
+    return value.copy()
+
+
+def validate_block(value: object) -> LayoutBlock:
+    """Validate a block and normalize its coordinates into JSON numbers."""
+    block = validate_block_content(value)
+    block["bbox"] = validate_bbox(block.get("bbox"))
     return cast(LayoutBlock, block)
 
 

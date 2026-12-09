@@ -6,15 +6,33 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
+from typing import Any, cast
 
 from filelock import FileLock
 
-from ocr_toolkit.pipeline.writer import read_verified_result
+from ocr_toolkit.models.result import (
+    LayoutBlock,
+    ParseResult,
+    validate_bbox,
+    validate_block_content,
+)
+from ocr_toolkit.pipeline.writer import read_verified_result, result_status
 
 logger = logging.getLogger(__name__)
 _SIDECAR_SUFFIXES = (".manifest.json", "_manifest.json", "_metadata.json")
 _RUN_SUMMARY = re.compile(r"(?:run_[0-9a-f]{32}|metrics_[0-9]{8}_[0-9]{4})\.json")
+
+
+@dataclass(frozen=True)
+class ExportPage:
+    """An eligible saved page ready for offline format conversion."""
+
+    result: ParseResult
+    source_name: str
+    blocks: list[dict[str, Any]]
+    malformed_boxes: int
 
 
 def export_pages(
@@ -73,7 +91,52 @@ def _discover_pages(root: Path) -> Iterator[Path]:
                 yield folder / name
 
 
-def read_page(path: Path) -> tuple[bytes, str] | None:
+def load_page(path: Path) -> ExportPage | None:
+    """Load an eligible saved page, preserving blocks when geometry is malformed."""
+    page_data = _read_page(path)
+    if page_data is None:
+        logger.info("%s: skipped by manifest status", path)
+        return None
+    content, source_name = page_data
+    payload = json.loads(content)
+    if not isinstance(payload, dict):
+        raise ValueError("A page result must be an object")
+    if "cells" not in payload:
+        raise ValueError("Page JSON must contain a cells field")
+    raw_cells = payload["cells"]
+    if raw_cells is not None and not isinstance(raw_cells, list):
+        raise ValueError("Page JSON cells must be an array or null")
+
+    # Validate page metadata first so malformed geometry cannot hide failed OCR.
+    metadata = ParseResult.from_dict(
+        {**payload, "cells": [] if raw_cells is not None else None}
+    )
+    if result_status(metadata) != "ok":
+        logger.info("%s: skipped due to failed or truncated OCR", path)
+        return None
+
+    blocks: list[dict[str, Any]] = []
+    valid_cells: list[LayoutBlock] = []
+    malformed_boxes = 0
+    for raw in raw_cells or []:
+        block = validate_block_content(raw)
+        blocks.append(block)
+        try:
+            coordinates = validate_bbox(block.get("bbox"))
+        except ValueError:
+            malformed_boxes += 1
+        else:
+            valid_cells.append(cast(LayoutBlock, {**block, "bbox": coordinates}))
+
+    return ExportPage(
+        result=replace(metadata, cells=valid_cells),
+        source_name=source_name,
+        blocks=blocks,
+        malformed_boxes=malformed_boxes,
+    )
+
+
+def _read_page(path: Path) -> tuple[bytes, str] | None:
     """Read page data and source name, honoring a manifest when present."""
     manifest_path = path.with_suffix(".manifest.json")
     toolkit_manifest = manifest_path.is_file()

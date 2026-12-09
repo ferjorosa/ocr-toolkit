@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from collections.abc import Iterable
 from functools import partial
 from pathlib import Path
 
-from ocr_toolkit.models.result import ParseResult
-from ocr_toolkit.pipeline.export import export_pages, read_page
-from ocr_toolkit.pipeline.writer import atomic_write, result_status
+from ocr_toolkit.models.result import ParseResult, validate_block_content
+from ocr_toolkit.pipeline.export import export_pages, load_page
+from ocr_toolkit.pipeline.writer import atomic_write
 
 logger = logging.getLogger(__name__)
 _HEADER_FOOTER_CATEGORIES = {"Page-header", "Page-footer"}
@@ -60,17 +59,11 @@ def _format_blocks(
     dehyphenate: bool,
 ) -> str:
     parts = []
-    for block in blocks:
-        if not isinstance(block, dict):
-            raise ValueError("Each layout block must be an object")
-        category = block.get("category")
-        if not isinstance(category, str) or not category.strip():
-            raise ValueError("A layout block must have a nonempty category")
-        if exclude_headers_footers and category in _HEADER_FOOTER_CATEGORIES:
+    for raw in blocks:
+        block = validate_block_content(raw)
+        if exclude_headers_footers and block["category"] in _HEADER_FOOTER_CATEGORIES:
             continue
         text = block.get("text", "")
-        if not isinstance(text, str):
-            raise ValueError("Layout block text must be a string")
         if not text.strip():
             continue
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
@@ -87,27 +80,11 @@ def _export_page(
     exclude_headers_footers: bool,
     dehyphenate: bool,
 ) -> str:
-    page_data = read_page(path)
-    if page_data is None:
-        logger.info("%s: skipped by manifest status", path)
-        return "skipped"
-    content, _ = page_data
-    payload = json.loads(content)
-    if not isinstance(payload, dict) or "cells" not in payload:
-        raise ValueError("Page JSON must contain a cells field")
-    blocks = payload["cells"]
-    if blocks is not None and not isinstance(blocks, list):
-        raise ValueError("Page JSON cells must be an array or null")
-
-    # Validate the page metadata separately so unusable geometry cannot discard text.
-    result = ParseResult.from_dict(
-        {**payload, "cells": [] if blocks is not None else None}
-    )
-    if result_status(result) != "ok":
-        logger.info("%s: skipped due to failed or truncated OCR", path)
+    page = load_page(path)
+    if page is None:
         return "skipped"
     text = _format_blocks(
-        blocks or [],
+        page.blocks,
         exclude_headers_footers=exclude_headers_footers,
         dehyphenate=dehyphenate,
     )
