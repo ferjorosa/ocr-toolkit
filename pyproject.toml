@@ -1,7 +1,7 @@
 [project]
 name = "ocr-toolkit"
 version = "0.1.0"
-description = "OCR for document images with structured JSON and ALTO XML output."
+description = "OCR for document images with structured JSON, ALTO XML, and plain-text output."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [
@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 alto = "ocr_toolkit.cli:alto_main"
 ocr = "ocr_toolkit.cli:ocr_main"
+txt = "ocr_toolkit.cli:txt_main"
 
 [dependency-groups]
 dev = [

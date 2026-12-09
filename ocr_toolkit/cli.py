@@ -1,4 +1,4 @@
-"""Command-line batch OCR and ALTO export."""
+"""Commands for batch OCR and export of saved results."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from ocr_toolkit.inference import VLLMClient
 from ocr_toolkit.models.registry import create_parser, get_model, supported_models
 from ocr_toolkit.pipeline import Pipeline, PipelineConfig, RunSummary
 from ocr_toolkit.pipeline.config import OversizeMode, ResumeMode
+from ocr_toolkit.text import export_text
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,49 @@ def alto_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_alto(args, parser)
+
+
+def txt_main(argv: list[str] | None = None) -> int:
+    """Export plain text from saved OCR results on the command line."""
+    parser = argparse.ArgumentParser(
+        prog="txt", description="Export OCR page JSON as plain text."
+    )
+    parser.add_argument(
+        "--input", type=Path, required=True, help="Page JSON file or directory."
+    )
+    parser.add_argument(
+        "--output", type=Path, help="Output directory. Defaults to the input directory."
+    )
+    parser.add_argument(
+        "--exclude-headers-footers",
+        action="store_true",
+        help="Omit page headers and footers.",
+    )
+    parser.add_argument(
+        "--dehyphenate",
+        action="store_true",
+        help="Join words split by a hyphen and line break.",
+    )
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    _configure_logging(args.verbose)
+    try:
+        summary = export_text(
+            args.input,
+            args.output,
+            exclude_headers_footers=args.exclude_headers_footers,
+            dehyphenate=args.dehyphenate,
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    except KeyboardInterrupt:
+        logger.warning("TXT export interrupted")
+        return 130
+    except OSError as error:
+        logger.error("TXT export stopped: %s", error, exc_info=args.verbose)
+        return 1
+    print(json.dumps(summary))
+    return int(summary["failed"] > 0)
 
 
 def _configure_logging(verbose: bool) -> None:

@@ -4,23 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-import re
-from collections.abc import Iterator
-from pathlib import Path, PureWindowsPath
-
-from filelock import FileLock
+from functools import partial
+from pathlib import Path
 
 from ocr_toolkit.alto.converter import InvalidBoxPolicy, to_alto_xml
 from ocr_toolkit.models.result import ParseResult, validate_bbox
-from ocr_toolkit.pipeline.writer import (
-    atomic_write,
-    read_verified_result,
-    result_status,
-)
+from ocr_toolkit.pipeline.export import export_pages, read_page
+from ocr_toolkit.pipeline.writer import atomic_write, result_status
 
 logger = logging.getLogger(__name__)
-_SIDECAR_SUFFIXES = (".manifest.json", "_manifest.json", "_metadata.json")
-_RUN_SUMMARY = re.compile(r"(?:run_[0-9a-f]{32}|metrics_[0-9]{8}_[0-9]{4})\.json")
 
 
 def export_alto(
@@ -32,82 +24,13 @@ def export_alto(
     """Export a saved page or a directory of saved pages, returning outcome counts."""
     if on_invalid_box not in ("drop-document", "drop-box"):
         raise ValueError(f"Unknown invalid box policy: {on_invalid_box!r}")
-    input_path = input_path.resolve()
-    if input_path.is_dir():
-        root = input_path
-        pages = _discover_pages(root)
-    elif input_path.is_file() and _is_page_json(input_path.name):
-        root = input_path.parent
-        pages = iter((input_path,))
-    else:
-        raise ValueError(f"Input is not a page JSON file or directory: {input_path}")
-
-    output_dir = Path(output_dir or root).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    summary = dict.fromkeys(("exported", "dropped_documents", "skipped", "failed"), 0)
-    with FileLock(output_dir / ".ocr-toolkit.lock", timeout=0):
-        for path in pages:
-            relative = path.relative_to(root)
-            destination = output_dir / relative.with_suffix(".xml")
-            try:
-                status = _export_page(path, destination, on_invalid_box)
-            except (OSError, ValueError) as error:
-                logger.error("%s: %s", relative, error)
-                status = "failed"
-            summary[status] += 1
-    return summary
-
-
-def _is_page_json(name: str) -> bool:
-    """Match JSON files while excluding the pipeline's bookkeeping files."""
-    return (
-        name.endswith(".json")
-        and not name.endswith(_SIDECAR_SUFFIXES)
-        and _RUN_SUMMARY.fullmatch(name) is None
+    return export_pages(
+        input_path,
+        output_dir,
+        suffix=".xml",
+        write_page=partial(_export_page, on_invalid_box=on_invalid_box),
+        outcomes=("exported", "dropped_documents", "skipped", "failed"),
     )
-
-
-def _raise_walk_error(error: OSError) -> None:
-    raise error
-
-
-def _discover_pages(root: Path) -> Iterator[Path]:
-    """Yield page JSON paths recursively, reporting inaccessible directories."""
-    for folder, _, names in root.walk(on_error=_raise_walk_error):
-        for name in names:
-            if _is_page_json(name):
-                yield folder / name
-
-
-def _read_page(path: Path) -> tuple[bytes, str] | None:
-    """Read page data and source name, honoring a manifest when present."""
-    manifest_path = path.with_suffix(".manifest.json")
-    toolkit_manifest = manifest_path.is_file()
-    if not toolkit_manifest:
-        manifest_path = path.with_name(f"{path.stem}_manifest.json")
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        if toolkit_manifest:
-            raise
-        return path.read_bytes(), path.stem
-
-    if not isinstance(manifest, dict):
-        raise ValueError(f"Invalid page manifest: {manifest_path.name}")
-    if toolkit_manifest and manifest.get("schema_version") != 1:
-        raise ValueError(f"Unsupported manifest schema: {manifest_path.name}")
-    if manifest.get("status") != "ok":
-        return None
-
-    if toolkit_manifest:
-        source = manifest.get("source")
-        source_path = source.get("path") if isinstance(source, dict) else None
-        content = read_verified_result(path, manifest.get("result_sha256"))
-    else:
-        source_path = manifest.get("source_path")
-        content = path.read_bytes()
-    name = PureWindowsPath(source_path).name if isinstance(source_path, str) else ""
-    return content, name or path.stem
 
 
 def _read_result(content: bytes) -> tuple[ParseResult, int]:
@@ -139,7 +62,7 @@ def _export_page(
     path: Path, destination: Path, on_invalid_box: InvalidBoxPolicy
 ) -> str:
     """Apply the selected policy and atomically write one eligible page."""
-    page_data = _read_page(path)
+    page_data = read_page(path)
     if page_data is None:
         logger.info("%s: skipped by manifest status", path)
         return "skipped"
