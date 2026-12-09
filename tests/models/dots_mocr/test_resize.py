@@ -56,3 +56,13 @@ def test_smart_resize_exact_factor_multiple():
 def test_narrow_image_cannot_silently_exceed_a_custom_pixel_budget():
     with pytest.raises(ValueError, match="cannot fit max_pixels"):
         smart_resize(200, 1, max_pixels=MIN_PIXELS)
+
+
+@pytest.mark.parametrize("height,width", [(38, 78), (60, 80)])
+def test_tight_pixel_budget_uses_nearby_dimensions_that_meet_minimum(height, width):
+    assert smart_resize(height, width, max_pixels=MIN_PIXELS) == (56, 56)
+
+
+def test_pixel_range_without_a_valid_factor_multiple_raises():
+    with pytest.raises(ValueError, match="between min_pixels and max_pixels"):
+        smart_resize(38, 78, min_pixels=3000, max_pixels=3100)

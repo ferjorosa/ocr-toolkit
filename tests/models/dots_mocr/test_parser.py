@@ -8,6 +8,7 @@ construction, bbox rescaling, and the JSON-failure path.
 import base64
 import io
 import json
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 from PIL import Image
@@ -16,6 +17,7 @@ from ocr_toolkit.inference.client import InferenceResult
 from ocr_toolkit.models.dots_mocr.parser import PROMPT_LAYOUT_ALL, DotsMOCRParser
 from ocr_toolkit.models.dots_mocr.resize import smart_resize
 from ocr_toolkit.models.result import ParseResult
+from ocr_toolkit.pipeline import Pipeline
 
 # --- helpers ----------------------------------------------------------------
 
@@ -143,6 +145,29 @@ async def test_parse_truncated_json_returns_filtered():
 
         assert result.filtered is True
         assert result.cells is None
+
+
+async def test_pipeline_retries_malformed_object_with_nested_empty_array(tmp_path):
+    inputs = tmp_path / "in"
+    outputs = tmp_path / "out"
+    inputs.mkdir()
+    with Image.new("RGB", (56, 56)) as image:
+        image.save(inputs / "page.png")
+    malformed = '{"cells": [],'
+    client = _mock_client(malformed)
+    client.configuration.return_value = {}
+
+    first = await Pipeline(DotsMOCRParser(client), outputs).arun(inputs)
+    saved = outputs / "page.png.json"
+    diagnostic = ParseResult.from_json(saved.read_text(encoding="utf-8"))
+    assert (first.failed, first.succeeded) == (1, 0)
+    assert diagnostic.filtered and diagnostic.cells is None
+    assert diagnostic.raw_response == malformed
+
+    client.infer.return_value = replace(client.infer.return_value, text="[]")
+    retry = await Pipeline(DotsMOCRParser(client), outputs).arun(inputs)
+    assert (retry.resumed, retry.succeeded) == (0, 1)
+    assert ParseResult.from_json(saved.read_text(encoding="utf-8")).cells == []
 
 
 async def test_parse_rescale_proportional_cell():

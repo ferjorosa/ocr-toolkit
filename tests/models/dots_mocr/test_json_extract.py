@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from ocr_toolkit.models.dots_mocr.json_extract import extract_json
 
 # --- happy path ------------------------------------------------------------
@@ -42,7 +44,7 @@ def test_preamble_text_before_json():
 
 
 def test_trailing_text_after_json():
-    text = '[{"bbox": [0, 0, 10, 10]}]\n\nHope this helps!'
+    text = '[{"bbox": [0, 0, 10, 10]}]\n\nSee [note] for details.'
     result = extract_json(text)
     assert result == [{"bbox": [0, 0, 10, 10]}]
 
@@ -79,6 +81,22 @@ def test_empty_string_returns_none():
 def test_valid_json_dict_returns_none():
     """A valid JSON object (not array) is not what we expect."""
     assert extract_json('{"key": "value"}') is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Layout results:\n{"cells": [],',
+        '```json\n{"cells": []}\n```',
+        '```json\n{"cells": [],\n```',
+        "```json\n[] extra text inside the fence\n```",
+        '"[]"',
+        "[]]",
+        "Layout results:\n[[],\n",
+    ],
+)
+def test_rejects_responses_without_one_top_level_array(text):
+    assert extract_json(text) is None
 
 
 # --- realistic model output ------------------------------------------------

@@ -15,6 +15,7 @@ class PipelineConfig:
     """Concurrency, generation parameters, and image selection for a batch."""
 
     infer_concurrency: int = 1
+    # Deprecated. Accepted for compatibility with existing callers.
     queue_depth: int = 32
     temperature: float = 0.1
     top_p: float = 1.0
@@ -38,10 +39,9 @@ class PipelineConfig:
             raise ValueError("Unknown oversize mode")
 
     def result_settings(self) -> dict[str, object]:
-        """Return settings that affect page content and selection."""
+        """Return generation settings that affect saved page content."""
         return {
             "temperature": self.temperature,
             "top_p": self.top_p,
             "max_completion_tokens": self.max_completion_tokens,
-            "on_oversize": self.on_oversize,
         }

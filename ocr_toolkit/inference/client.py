@@ -58,7 +58,7 @@ class VLLMClient:
     model:
         The ``served-model-name`` configured on the vLLM server.
     timeout:
-        Per-request timeout in seconds.
+        Timeout in seconds for HTTP connect, read, write, and pool operations.
     max_retries:
         Transport-level retries (429, 500, 502, 503, 504) with exponential
         backoff, handled by the OpenAI SDK. Content-quality retries
@@ -92,17 +92,19 @@ class VLLMClient:
         self._closed = False
         self._repetition_detection = repetition_detection
 
+        request_timeout = httpx.Timeout(timeout)
         http_client = httpx.AsyncClient(
             limits=httpx.Limits(
                 max_connections=max_connections,
                 max_keepalive_connections=max_keepalive_connections,
             ),
-            timeout=httpx.Timeout(timeout),
+            timeout=request_timeout,
         )
         self._client = AsyncOpenAI(
             api_key=api_key or os.environ.get("API_KEY", "0"),
             base_url=base_url,
             http_client=http_client,
+            timeout=request_timeout,
             max_retries=max_retries,
         )
         logger.debug("VLLMClient ready: base_url=%s model=%s", base_url, model)

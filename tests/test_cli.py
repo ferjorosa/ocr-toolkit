@@ -9,11 +9,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
 
 from ocr_toolkit.cli import ocr_main
+from ocr_toolkit.models.dots_mocr import DotsMOCRParser
 from ocr_toolkit.models.result import ParseResult
 
 
@@ -110,6 +112,8 @@ def test_cli_generates_json_reports_partial_failure_and_resumes(
         "custom-alias",
         "--infer-concurrency",
         "2",
+        "--queue-depth",
+        "1",
         "--max-retries",
         "0",
         "--on-oversize",
@@ -142,6 +146,22 @@ def test_cli_generates_json_reports_partial_failure_and_resumes(
     assert summary["resumed"] == 2
     assert summary["failed"] == 1
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("construction_fails", [False, True])
+def test_cli_closes_parser_once(tmp_path, monkeypatch, construction_fails):
+    if construction_fails:
+
+        def fail_construction(*args, **kwargs):
+            raise OSError("Could not construct pipeline")
+
+        monkeypatch.setattr("ocr_toolkit.cli.Pipeline", fail_construction)
+
+    with patch.object(
+        DotsMOCRParser, "aclose", autospec=True, side_effect=DotsMOCRParser.aclose
+    ) as close:
+        assert ocr_main(["--input", str(tmp_path)]) == int(construction_fails)
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

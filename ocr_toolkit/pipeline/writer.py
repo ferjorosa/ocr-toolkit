@@ -7,10 +7,12 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ocr_toolkit.models.result import ParseResult
 from ocr_toolkit.pipeline.config import ResumeMode
+
+ResultStatus = Literal["ok", "error", "length"]
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -59,7 +61,7 @@ def page_paths(output_dir: Path, relative: Path) -> tuple[Path, Path]:
     )
 
 
-def result_status(result: ParseResult) -> str:
+def result_status(result: ParseResult) -> ResultStatus:
     """Distinguish token truncation, unusable responses, and usable page results."""
     if result.finish_reason == "length":
         return "length"
@@ -88,6 +90,19 @@ def read_verified_result(result_path: Path, expected_sha256: object) -> bytes:
     return content
 
 
+def _matches_result_configuration(saved: object, current: dict[str, Any]) -> bool:
+    """Compare configurations, ignoring the selection policy in older manifests."""
+    if (
+        isinstance(saved, dict)
+        and isinstance(generation := saved.get("generation"), dict)
+        and generation.get("on_oversize") in ("skip", "downscale")
+    ):
+        generation = generation.copy()
+        del generation["on_oversize"]
+        saved = {**saved, "generation": generation}
+    return saved == current
+
+
 def can_resume(
     result_path: Path,
     manifest_path: Path,
@@ -102,9 +117,8 @@ def can_resume(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
             return False
-        if (
-            manifest.get("source") != source
-            or manifest.get("configuration") != configuration
+        if manifest.get("source") != source or not _matches_result_configuration(
+            manifest.get("configuration"), configuration
         ):
             return False
         if manifest.get("status") not in ("ok", "error", "length"):

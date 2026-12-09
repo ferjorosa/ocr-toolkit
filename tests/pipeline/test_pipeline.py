@@ -5,6 +5,7 @@ import json
 import os
 import threading
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 from filelock import FileLock, Timeout
@@ -90,9 +91,9 @@ class ScriptedParser(Parser):
         self.closed = True
 
 
-def make_image(path):
+def make_image(path, size=(80, 60)):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.new("RGB", (80, 60)) as image:
+    with Image.new("RGB", size) as image:
         image.save(path)
 
 
@@ -134,9 +135,58 @@ async def test_empty_and_invalid_directories_close_parser(tmp_path):
     assert summary.total == summary.succeeded == 0
     assert parser.closed
     invalid = ScriptedParser()
+    pipeline = Pipeline(invalid, tmp_path / "out")
     with pytest.raises(NotADirectoryError):
-        await Pipeline(invalid, tmp_path / "out").arun(tmp_path / "missing")
+        await pipeline.arun(tmp_path / "missing")
     assert invalid.closed
+    with pytest.raises(RuntimeError, match="run only once"):
+        await pipeline.arun(tmp_path)
+
+
+def test_pipeline_reuse_preserves_completed_output(tmp_path):
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    make_image(inputs / "page.png")
+    parser = ScriptedParser()
+    pipeline = Pipeline(parser, outputs, config=PipelineConfig(resume="none"))
+
+    summary = pipeline.run(inputs)
+    assert summary.succeeded == 1
+    result = outputs / "page.png.json"
+    manifest = outputs / "page.png.manifest.json"
+    saved_result, saved_manifest = result.read_bytes(), manifest.read_bytes()
+
+    with pytest.raises(RuntimeError, match="run only once"):
+        pipeline.run(inputs)
+
+    assert result.read_bytes() == saved_result
+    assert manifest.read_bytes() == saved_manifest
+    assert list(outputs.glob("run_*.json")) == [outputs / f"run_{summary.run_id}.json"]
+    assert parser.calls == 1
+
+
+async def test_overlapping_pipeline_call_does_not_close_active_parser(
+    tmp_path, monkeypatch
+):
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    make_image(inputs / "page.png")
+    parser = ScriptedParser()
+    parser.release = asyncio.Event()
+    close = AsyncMock(wraps=parser.aclose)
+    monkeypatch.setattr(parser, "aclose", close)
+    pipeline = Pipeline(parser, outputs)
+    running = asyncio.create_task(pipeline.arun(inputs))
+
+    try:
+        await asyncio.wait_for(parser.started.wait(), timeout=5)
+        with pytest.raises(RuntimeError, match="run only once"):
+            await pipeline.arun(inputs)
+        close.assert_not_awaited()
+    finally:
+        parser.release.set()
+        summary = await running
+
+    assert summary.succeeded == parser.calls == 1
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize("outcome", ["raise", "filtered", "length"])
@@ -209,9 +259,17 @@ async def test_missing_or_damaged_outputs_are_reprocessed(tmp_path, damage):
 
 
 @pytest.mark.parametrize(
-    ("outcome", "mode"), [("filtered", "any"), ("bounds", "bounds")]
+    ("outcome", "mode", "resumes"),
+    [
+        ("filtered", "any", True),
+        ("length", "any", True),
+        ("raise", "any", False),
+        ("bounds", "bounds", False),
+    ],
 )
-async def test_resume_policies_respect_saved_result_quality(tmp_path, outcome, mode):
+async def test_resume_policies_respect_saved_result_quality(
+    tmp_path, outcome, mode, resumes
+):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
     await Pipeline(ScriptedParser(outcome), outputs).arun(inputs)
@@ -219,23 +277,71 @@ async def test_resume_policies_respect_saved_result_quality(tmp_path, outcome, m
     summary = await Pipeline(retry, outputs, config=PipelineConfig(resume=mode)).arun(
         inputs
     )
-    assert retry.calls == (0 if mode == "any" else 1)
-    assert summary.resumed == (1 if mode == "any" else 0)
+    assert retry.calls == (0 if resumes else 1)
+    assert summary.resumed == summary.skipped == (1 if resumes else 0)
 
 
-async def test_oversize_policy_uses_model_budget_and_rechecks_skipped_pages(tmp_path):
+@pytest.mark.parametrize("legacy_manifest", [False, True])
+async def test_oversize_policy_changes_only_affect_oversized_pages(
+    tmp_path, legacy_manifest
+):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
-    parser = ScriptedParser(budget=100)
+    make_image(inputs / "large.png", size=(160, 120))
+    budget = 80 * 60
+    parser = ScriptedParser(budget=budget)
     first = await Pipeline(parser, outputs).arun(inputs)
     assert first.skipped == first.oversize == 1
+    assert first.succeeded == parser.calls == 1
+
+    small_result = outputs / "page.png.json"
+    small_manifest = outputs / "page.png.manifest.json"
+    if legacy_manifest:
+        manifest = json.loads(small_manifest.read_bytes())
+        manifest["configuration"]["generation"]["on_oversize"] = "skip"
+        small_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    saved_result = small_result.read_bytes()
+    saved_manifest = small_manifest.read_bytes()
+
+    downscale = PipelineConfig(on_oversize="downscale")
+    parser = ScriptedParser(budget=budget)
+    second = await Pipeline(parser, outputs, config=downscale).arun(inputs)
+    assert (second.resumed, second.oversize, second.succeeded) == (1, 0, 1)
+    assert parser.calls == 1
+    large_result = outputs / "large.png.json"
+    assert large_result.is_file()
+
+    parser = ScriptedParser(budget=budget)
+    last = await Pipeline(parser, outputs).arun(inputs)
+    assert (last.skipped, last.resumed, last.oversize) == (2, 1, 1)
     assert parser.calls == 0
-    second = await Pipeline(
-        ScriptedParser(budget=100),
-        outputs,
-        config=PipelineConfig(on_oversize="downscale"),
-    ).arun(inputs)
-    assert second.succeeded == 1
+    assert not large_result.exists()
+    large_manifest = json.loads((outputs / "large.png.manifest.json").read_bytes())
+    assert large_manifest["status"] == "skipped"
+    assert small_result.read_bytes() == saved_result
+    assert small_manifest.read_bytes() == saved_manifest
+
+
+async def test_oversize_manifest_write_failure_counts_as_failed(tmp_path, monkeypatch):
+    from ocr_toolkit.pipeline import writer
+
+    inputs, outputs = tmp_path / "in", tmp_path / "out"
+    make_image(inputs / "page.png")
+    original = writer.atomic_write
+
+    def fail_skip_commit(path, text):
+        if (
+            path.name.endswith(".manifest.json")
+            and json.loads(text)["status"] == "skipped"
+        ):
+            raise OSError("Could not save skip status")
+        original(path, text)
+
+    monkeypatch.setattr(writer, "atomic_write", fail_skip_commit)
+    summary = await Pipeline(ScriptedParser(budget=100), outputs).arun(inputs)
+    assert (summary.failed, summary.skipped, summary.oversize) == (1, 0, 0)
+    manifest = json.loads((outputs / "page.png.manifest.json").read_bytes())
+    assert manifest["status"] == "processing"
 
 
 async def test_another_run_cannot_write_the_same_output_root(tmp_path):
@@ -255,7 +361,8 @@ async def test_cancellation_closes_resources_and_leaves_page_retryable(tmp_path)
     make_image(inputs / "page.png")
     parser = ScriptedParser()
     parser.release = asyncio.Event()
-    task = asyncio.create_task(Pipeline(parser, outputs).arun(inputs))
+    pipeline = Pipeline(parser, outputs)
+    task = asyncio.create_task(pipeline.arun(inputs))
     await asyncio.wait_for(parser.started.wait(), timeout=5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -263,6 +370,9 @@ async def test_cancellation_closes_resources_and_leaves_page_retryable(tmp_path)
     assert parser.closed
     run = next(outputs.glob("run_*.json"))
     assert json.loads(run.read_text())["interrupted"]
+    parser.release.set()
+    with pytest.raises(RuntimeError, match="run only once"):
+        await pipeline.arun(inputs)
     summary = await Pipeline(ScriptedParser(), outputs).arun(inputs)
     assert summary.succeeded == 1
 

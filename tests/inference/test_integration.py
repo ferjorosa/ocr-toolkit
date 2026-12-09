@@ -15,7 +15,7 @@ async def test_registered_model_to_versioned_json_through_sdk(monkeypatch):
     height, width = smart_resize(60, 80)
 
     async def respond(request):
-        requests.append(json.loads(request.content))
+        requests.append(request)
         cells = [{"bbox": [0, 0, width, height], "category": "Text", "text": "Hello"}]
         return httpx.Response(
             200,
@@ -54,13 +54,17 @@ async def test_registered_model_to_versioned_json_through_sdk(monkeypatch):
         "ocr_toolkit.inference.client.httpx.AsyncClient", MockHTTPClient
     )
     assert get_model("dots.mocr").default_model == "rednote-hilab/dots.mocr"
-    async with VLLMClient(model="deployment-alias", api_key="test") as client:
+    async with VLLMClient(
+        model="deployment-alias", api_key="test", timeout=5
+    ) as client:
         async with create_parser("dots.mocr", client) as parser:
             with Image.new("RGB", (80, 60)) as image:
                 result = await parser.parse(image)
                 assert image.getpixel((0, 0)) == (0, 0, 0)
     assert clients[0].is_closed
-    assert requests[0]["model"] == "deployment-alias"
+    request = requests[0]
+    assert json.loads(request.content)["model"] == "deployment-alias"
+    assert request.extensions["timeout"] == httpx.Timeout(5).as_dict()
     assert not result.filtered
     assert result.cells is not None
     assert result.cells[0]["bbox"] == [0, 0, 80, 60]

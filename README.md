@@ -35,7 +35,7 @@ The command recursively discovers JPEG, PNG, and TIFF page images. Configure the
 uv run ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
 ```
 
-The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, retry, and queue settings.
+The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, and retry settings. `--infer-concurrency` limits the number of active page workers. The deprecated `--queue-depth` option is accepted for compatibility with existing scripts.
 
 ### Output layout
 
@@ -61,13 +61,13 @@ Completed runs print a JSON summary to stdout and save it as `run_<id>.json`. Lo
 
 ### Resuming and pixel limits
 
-The default `--resume successful` skips completed pages when source content, processing settings, and saved results still match. Failed and truncated pages are retried. Changes to concurrency and queue depth preserve resume eligibility.
+The default `--resume successful` skips completed pages when source content, processing settings, and saved results still match. Failed and truncated pages are retried. Changes to concurrency preserve resume eligibility.
 
 - `--resume bounds` also retries pages containing boxes outside the image bounds.
 - `--resume any` skips verified saved responses, including parsing failures and truncation. Input and request failures remain eligible for retry.
 - `--resume none` reprocesses every image.
 
-Images exceeding the model's pixel budget are skipped by default and reconsidered on subsequent runs. Set `--on-oversize downscale` to process them using the model's resizing logic. `--max-pixels` overrides its preprocessing budget.
+Images exceeding the model's pixel budget are skipped by default and reconsidered on subsequent runs. Set `--on-oversize downscale` to process them using the model's resizing logic. Changing this policy preserves resume eligibility for in-budget pages. Switching back to `skip` removes any previous result for an oversized page. `--max-pixels` overrides the model's preprocessing budget.
 
 ### Exit codes
 
@@ -76,7 +76,7 @@ Images exceeding the model's pixel budget are skipped by default and reconsidere
 - `2` indicates invalid command arguments.
 - `130` indicates interruption.
 
-For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. Call `await Pipeline(parser, output_dir, config=config).arun(input_dir)` within an existing event loop, or use `Pipeline(...).run(input_dir)` from synchronous code. The pipeline closes its parser after every run, including empty and interrupted runs. Inference clients retain their configured ownership.
+For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. Call `await Pipeline(parser, output_dir, config=config).arun(input_dir)` within an existing event loop, or use `Pipeline(...).run(input_dir)` from synchronous code. Each `Pipeline` instance runs once and closes its parser when the run ends, including empty, failed, and interrupted runs. Create a new pipeline with a fresh parser for subsequent runs. Inference clients retain their configured ownership.
 
 ## ALTO export
 
