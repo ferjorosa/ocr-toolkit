@@ -8,7 +8,7 @@ import pytest
 
 from ocr_toolkit import ParseResult
 from ocr_toolkit.alto import to_alto_xml
-from ocr_toolkit.cli import main
+from ocr_toolkit.cli import alto_main
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
 
 NS = {"a": "http://www.loc.gov/standards/alto/ns-v3#"}
@@ -68,9 +68,9 @@ def test_cli_applies_box_policy_to_saved_json(tmp_path, capsys, policy, page_res
         ]
     )
     page.write_text(json.dumps(payload), encoding="utf-8")
-    args = ["alto", "--input", str(page), "--on-invalid-box", policy]
+    args = ["--input", str(page), "--on-invalid-box", policy]
 
-    assert main(args) == 0
+    assert alto_main(args) == 0
     counts = json.loads(capsys.readouterr().out)
     assert counts == {
         "exported": int(policy == "drop-box"),
@@ -85,7 +85,7 @@ def test_cli_applies_box_policy_to_saved_json(tmp_path, capsys, policy, page_res
         blocks = ET.fromstring(xml).findall(".//a:PrintSpace/*", NS)
         assert len(blocks) == 3
         assert blocks[0].get("WIDTH") == "30"
-        assert main(["alto", "--input", str(page)]) == 0
+        assert alto_main(["--input", str(page)]) == 0
         assert document.read_text(encoding="utf-8") == xml
     assert json.loads(page.read_text(encoding="utf-8")) == payload
 
@@ -112,7 +112,7 @@ def test_batch_export_honors_toolkit_manifests(tmp_path, capsys, page_result):
     damaged_page.write_text("changed after OCR", encoding="utf-8")
     (input_dir / f"run_{'a' * 32}.json").write_text("{}", encoding="utf-8")
 
-    assert main(["alto", "--input", str(input_dir), "--output", str(output_dir)]) == 1
+    assert alto_main(["--input", str(input_dir), "--output", str(output_dir)]) == 1
     assert json.loads(capsys.readouterr().out) == {
         "exported": 1,
         "dropped_documents": 0,

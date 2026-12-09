@@ -4,14 +4,16 @@ import base64
 import json
 import subprocess
 import sys
+import sysconfig
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from ocr_toolkit.cli import main
+from ocr_toolkit.cli import ocr_main
 from ocr_toolkit.models.result import ParseResult
 
 
@@ -93,11 +95,11 @@ def test_cli_generates_json_reports_partial_failure_and_resumes(
         with Image.new("RGB", (80, 60), color) as image:
             image.save(inputs / "volume" / name)
     (inputs / "bad.jpg").write_text("invalid image")
+    executable = Path(sysconfig.get_path("scripts")) / (
+        "ocr.exe" if sys.platform == "win32" else "ocr"
+    )
     command = [
-        sys.executable,
-        "-m",
-        "ocr_toolkit",
-        "ocr",
+        str(executable),
         "--input",
         str(inputs),
         "--output",
@@ -148,6 +150,6 @@ def test_cli_generates_json_reports_partial_failure_and_resumes(
 def test_invalid_batch_settings_fail_before_creating_output(tmp_path, arguments):
     output = tmp_path / "out"
     with pytest.raises(SystemExit) as error:
-        main(["ocr", "--input", str(tmp_path), "--output", str(output), *arguments])
+        ocr_main(["--input", str(tmp_path), "--output", str(output), *arguments])
     assert error.value.code == 2
     assert not output.exists()
