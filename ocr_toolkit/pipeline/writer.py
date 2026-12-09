@@ -80,6 +80,14 @@ def count_out_of_bounds(result: ParseResult) -> int:
     )
 
 
+def read_verified_result(result_path: Path, expected_sha256: object) -> bytes:
+    """Read the exact result recorded by a completed page manifest."""
+    content = result_path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise ValueError(f"Result does not match its manifest: {result_path}")
+    return content
+
+
 def can_resume(
     result_path: Path,
     manifest_path: Path,
@@ -101,9 +109,7 @@ def can_resume(
             return False
         if manifest.get("status") not in ("ok", "error", "length"):
             return False
-        content = result_path.read_bytes()
-        if hashlib.sha256(content).hexdigest() != manifest.get("result_sha256"):
-            return False
+        content = read_verified_result(result_path, manifest.get("result_sha256"))
         result = ParseResult.from_json(content.decode("utf-8"))
     except (OSError, ValueError, UnicodeError):
         return False

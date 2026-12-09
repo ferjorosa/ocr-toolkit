@@ -17,7 +17,7 @@ OCR for document images, with structured JSON results and ALTO XML output.
 
 Each model integration handles image preparation, prompting, and response parsing through a shared parser interface. Its `configuration()` method describes output-affecting settings for resume checks, and `pixel_budget` exposes its optional image limit. Parsers return a common page result containing text blocks, layout categories, bounding boxes, and page dimensions.
 
-JSON output uses this common result. ALTO conversion uses a model-specific profile to map layout categories to ALTO block types and record model provenance. Additional models integrate through a parser and an ALTO profile, with batch processing and output conversion shared across models.
+JSON output uses this common result. ALTO export uses model-specific category mappings when available and records the model identifier in the XML. Batch processing and output conversion share the page result across models.
 
 ## Batch OCR
 
@@ -76,6 +76,21 @@ Images exceeding the model's pixel budget are skipped by default and reconsidere
 - `130` indicates interruption.
 
 For programmatic batches, import `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. Call `await Pipeline(parser, output_dir, config=config).arun(input_dir)` within an existing event loop, or use `Pipeline(...).run(input_dir)` from synchronous code. The pipeline closes its parser after every run, including empty and interrupted runs. Inference clients retain their configured ownership.
+
+## ALTO export
+
+Export a saved page JSON file or a directory of saved results. The command can run offline and preserves the directory structure. For example, `volume/page.jpg.json` becomes `volume/page.jpg.xml`.
+
+```sh
+uv run ocr-toolkit alto --input ./output --output ./alto --on-invalid-box drop-box
+```
+
+- `drop-document` (default) skips the page's XML if any box is malformed, has zero area, or extends past the image boundaries.
+- `drop-box` omits each invalid box and its text, and exports the rest of the page.
+
+The command reports counts of exported, dropped, skipped, and failed pages. It skips failed and truncated OCR results and verifies the result hash when a Toolkit page manifest is present. Source JSON and images stay intact. If a page is skipped or dropped on a rerun, any existing XML for it remains in place. Use a fresh output directory to apply a stricter policy to the entire export.
+
+Use `ocr_toolkit.alto.to_alto_xml(result, source_image_filename="page.jpg")` to export a single `ParseResult` in Python. It returns `None` if the bounding-box policy drops the document. The XML uses block-level geometry and preserves the recognized text inside table blocks.
 
 ## Python usage
 

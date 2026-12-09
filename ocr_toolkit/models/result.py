@@ -16,11 +16,8 @@ class LayoutBlock(TypedDict):
     text: NotRequired[str]
 
 
-def validate_block(value: object) -> LayoutBlock:
-    """Validate a block and normalize its coordinates into JSON numbers."""
-    if not isinstance(value, dict):
-        raise ValueError("Each layout block must be an object")
-    bbox = value.get("bbox")
+def validate_bbox(bbox: object) -> list[float]:
+    """Normalize four finite, ordered bounding-box coordinates."""
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         raise ValueError("A bounding box must contain four coordinates")
     coordinates = []
@@ -38,6 +35,14 @@ def validate_block(value: object) -> LayoutBlock:
         coordinates.append(coordinate if isinstance(coordinate, int) else number)
     if coordinates[0] > coordinates[2] or coordinates[1] > coordinates[3]:
         raise ValueError("Bounding-box coordinates must be ordered")
+    return coordinates
+
+
+def validate_block(value: object) -> LayoutBlock:
+    """Validate a block and normalize its coordinates into JSON numbers."""
+    if not isinstance(value, dict):
+        raise ValueError("Each layout block must be an object")
+    coordinates = validate_bbox(value.get("bbox"))
     if not isinstance(value.get("category"), str) or not value["category"].strip():
         raise ValueError("A layout block must have a nonempty category")
     if "text" in value and not isinstance(value["text"], str):
