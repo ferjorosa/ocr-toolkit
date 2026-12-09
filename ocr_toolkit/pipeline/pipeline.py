@@ -195,7 +195,13 @@ class Pipeline:
         try:
             source = await _io(fingerprint_source, image.image_path)
             manifest["source"] = source
-            if await _io(
+            skip_oversize = False
+            if self._config.on_oversize == "skip":
+                budget = self._parser.pixel_budget
+                if budget is not None:
+                    pixels = await _io(probe_pixels, image.image_path)
+                    skip_oversize = pixels is not None and pixels > budget
+            if not skip_oversize and await _io(
                 can_resume,
                 result_path,
                 manifest_path,
@@ -210,10 +216,7 @@ class Pipeline:
             stage = "write"
             await _io(begin_page, result_path, manifest_path, manifest)
             stage = "input"
-            pixels = await _io(probe_pixels, image.image_path)
-            budget = self._parser.pixel_budget
-            oversize = budget is not None and pixels is not None and pixels > budget
-            if oversize and self._config.on_oversize == "skip":
+            if skip_oversize:
                 manifest["status"] = "skipped"
                 summary.oversize += 1
             else:

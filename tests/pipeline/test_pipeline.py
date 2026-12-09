@@ -91,9 +91,9 @@ class ScriptedParser(Parser):
         self.closed = True
 
 
-def make_image(path):
+def make_image(path, size=(80, 60)):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.new("RGB", (80, 60)) as image:
+    with Image.new("RGB", size) as image:
         image.save(path)
 
 
@@ -273,19 +273,50 @@ async def test_resume_policies_respect_saved_result_quality(tmp_path, outcome, m
     assert summary.resumed == (1 if mode == "any" else 0)
 
 
-async def test_oversize_policy_uses_model_budget_and_rechecks_skipped_pages(tmp_path):
+@pytest.mark.parametrize("legacy_manifest", [False, True])
+async def test_oversize_policy_changes_only_affect_oversized_pages(
+    tmp_path, legacy_manifest
+):
     inputs, outputs = tmp_path / "in", tmp_path / "out"
     make_image(inputs / "page.png")
-    parser = ScriptedParser(budget=100)
+    make_image(inputs / "large.png", size=(160, 120))
+    budget = 80 * 60
+    parser = ScriptedParser(budget=budget)
     first = await Pipeline(parser, outputs).arun(inputs)
     assert first.skipped == first.oversize == 1
+    assert first.succeeded == parser.calls == 1
+
+    small_result = outputs / "page.png.json"
+    small_manifest = outputs / "page.png.manifest.json"
+    if legacy_manifest:
+        manifest = json.loads(small_manifest.read_bytes())
+        manifest["configuration"]["generation"]["on_oversize"] = "skip"
+        small_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    saved_result = small_result.read_bytes()
+    saved_manifest = small_manifest.read_bytes()
+
+    downscale = PipelineConfig(on_oversize="downscale")
+    parser = ScriptedParser(budget=budget)
+    second = await Pipeline(parser, outputs, config=downscale).arun(inputs)
+    assert (second.resumed, second.oversize, second.succeeded) == (1, 0, 1)
+    assert parser.calls == 1
+    large_result = outputs / "large.png.json"
+    assert large_result.is_file()
+
+    parser = ScriptedParser(budget=budget)
+    repeat = await Pipeline(parser, outputs, config=downscale).arun(inputs)
+    assert repeat.resumed == 2
     assert parser.calls == 0
-    second = await Pipeline(
-        ScriptedParser(budget=100),
-        outputs,
-        config=PipelineConfig(on_oversize="downscale"),
-    ).arun(inputs)
-    assert second.succeeded == 1
+
+    parser = ScriptedParser(budget=budget)
+    last = await Pipeline(parser, outputs).arun(inputs)
+    assert (last.skipped, last.resumed, last.oversize) == (2, 1, 1)
+    assert parser.calls == 0
+    assert not large_result.exists()
+    large_manifest = json.loads((outputs / "large.png.manifest.json").read_bytes())
+    assert large_manifest["status"] == "skipped"
+    assert small_result.read_bytes() == saved_result
+    assert small_manifest.read_bytes() == saved_manifest
 
 
 async def test_another_run_cannot_write_the_same_output_root(tmp_path):

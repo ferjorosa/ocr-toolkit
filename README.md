@@ -67,7 +67,7 @@ The default `--resume successful` skips completed pages when source content, pro
 - `--resume any` skips verified saved responses, including parsing failures and truncation. Input and request failures remain eligible for retry.
 - `--resume none` reprocesses every image.
 
-Images exceeding the model's pixel budget are skipped by default and reconsidered on subsequent runs. Set `--on-oversize downscale` to process them using the model's resizing logic. `--max-pixels` overrides its preprocessing budget.
+Images exceeding the model's pixel budget are skipped by default and reconsidered on subsequent runs. Set `--on-oversize downscale` to process them using the model's resizing logic. Changing this policy preserves resume eligibility for in-budget pages. Switching back to `skip` removes any previous result for an oversized page. `--max-pixels` overrides the model's preprocessing budget.
 
 ### Exit codes
 
