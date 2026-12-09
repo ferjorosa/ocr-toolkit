@@ -50,7 +50,8 @@ element's bbox, its category, and the corresponding text content within the bbox
 translation.
     - All layout elements must be sorted according to human reading order.
 
-5. Final Output: The entire output must be a single JSON object.
+5. Final Output: Return a single JSON array of layout element objects. \
+Use [] when the page contains no layout elements.
 """
 
 # Prefix required by vLLM v1 so it doesn't insert a stray newline before the

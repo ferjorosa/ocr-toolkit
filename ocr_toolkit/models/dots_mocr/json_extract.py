@@ -12,44 +12,41 @@ from __future__ import annotations
 import json
 import re
 
-# Matches a JSON array: the first '[' to its matching ']'. Non-greedy on the
-# content with a fallback to greedy, so we capture the full array even when
-# the model adds trailing text.
-_JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
+_PAYLOAD_START = re.compile(r"```|\[|\{")
+_JSON_FENCE = re.compile(
+    r"```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
+_DECODER = json.JSONDecoder()
 
 
-def extract_json(text: str) -> list | None:
+def extract_json(text: str) -> list[object] | None:
     """
-    Extract a JSON array from *text*.
+    Decode one top-level JSON array from a model response.
 
-    Tries, in order:
-
-    1. Direct ``json.loads`` — the happy path (clean JSON, ~90% of cases).
-    2. Regex extraction of the first ``[...]`` block — handles markdown fences
-       (```` ```json ... ``` ````) and preamble text.
-
-    Returns ``None`` when no valid JSON array can be extracted. Does NOT
-    attempt to repair truncated or syntactically broken JSON.
+    Allow surrounding prose and bare or JSON Markdown fences. Use the first
+    payload boundary so a nested array inside a malformed payload stays invalid.
     """
-    # Happy path: the response is already valid JSON.
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    else:
-        if isinstance(parsed, list):
-            return parsed
-        # Valid JSON but not an array (e.g. a dict) — not what we expect.
+    text = text.lstrip()
+    if text.startswith('"'):
         return None
-
-    # Fallback: extract the first [...] block (handles markdown fences + preamble).
-    match = _JSON_ARRAY_RE.search(text)
-    if match is None:
+    start = _PAYLOAD_START.search(text)
+    if start is None or start[0] == "{":
         return None
 
     try:
-        parsed = json.loads(match.group())
+        if start[0] == "```":
+            fence = _JSON_FENCE.match(text, start.start())
+            if fence is None:
+                return None
+            parsed = json.loads(fence[1])
+            end = fence.end()
+        else:
+            parsed, end = _DECODER.raw_decode(text, start.start())
     except json.JSONDecodeError:
         return None
 
+    # Reject extra JSON structure immediately after the payload.
+    if text[end:].lstrip().startswith(("[", "]", "{", "}", '"', ",", ":", "```")):
+        return None
     return parsed if isinstance(parsed, list) else None
