@@ -11,7 +11,6 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from importlib.metadata import version
 from pathlib import Path
-from threading import Lock
 from typing import Any, Literal, ParamSpec, TypeVar
 from uuid import uuid4
 
@@ -150,7 +149,7 @@ class RunSummary:
 
 class Pipeline:
     """
-    Process one image directory and close its parser when the run ends.
+    Process image directories using a caller-owned parser.
 
     Input names retain image extensions in output paths. The output root is
     locked while processing, and every page has a versioned result and manifest.
@@ -164,55 +163,44 @@ class Pipeline:
         *,
         config: PipelineConfig | None = None,
     ) -> None:
-        """Transfer the parser's lifecycle to this pipeline for one batch."""
+        """Configure a batch pipeline borrowing a caller-owned parser."""
         self._parser = parser
         self._output_dir = Path(output_dir).resolve()
         self._config = config or PipelineConfig()
-        self._start_lock = Lock()
-        self._started = False
 
     def run(self, input_dir: Path) -> RunSummary:
         """Process images synchronously and return the batch outcome."""
         return asyncio.run(self.arun(input_dir))
 
     async def arun(self, input_dir: Path) -> RunSummary:
-        """Run the batch once, releasing the parser when the run ends."""
-        with self._start_lock:
-            if self._started:
-                raise RuntimeError("A Pipeline instance can run only once")
-            self._started = True
-
+        """Run a batch against an input directory without closing the parser."""
         started = time.monotonic()
         summary = RunSummary()
-        try:
-            images = await _io(discover, input_dir)
-            summary.total = len(images)
-            configuration = {
-                "package_version": version("ocr-toolkit"),
-                "result_schema_version": ParseResult.SCHEMA_VERSION,
-                "parser": self._parser.configuration(),
-                "generation": self._config.result_settings(),
-            }
-            # Normalize into the same representation used by the saved manifests.
-            configuration = json.loads(json.dumps(configuration, allow_nan=False))
-            await _io(self._output_dir.mkdir, parents=True, exist_ok=True)
-            with FileLock(self._output_dir / ".ocr-toolkit.lock", timeout=0):
-                try:
-                    await self._process(images, configuration, summary)
-                finally:
-                    summary.elapsed_sec = round(time.monotonic() - started, 3)
-                    summary.interrupted = (
-                        summary.succeeded + summary.failed + summary.skipped
-                        < summary.total
-                    )
-                    await _io(
-                        atomic_write,
-                        self._output_dir / f"run_{summary.run_id}.json",
-                        json.dumps(summary.to_dict(), indent=2) + "\n",
-                    )
-            return summary
-        finally:
-            await self._parser.aclose()
+        images = await _io(discover, input_dir)
+        summary.total = len(images)
+        configuration = {
+            "package_version": version("ocr-toolkit"),
+            "result_schema_version": ParseResult.SCHEMA_VERSION,
+            "parser": self._parser.configuration(),
+            "generation": self._config.result_settings(),
+        }
+        # Normalize into the same representation used by the saved manifests.
+        configuration = json.loads(json.dumps(configuration, allow_nan=False))
+        await _io(self._output_dir.mkdir, parents=True, exist_ok=True)
+        with FileLock(self._output_dir / ".ocr-toolkit.lock", timeout=0):
+            try:
+                await self._process(images, configuration, summary)
+            finally:
+                summary.elapsed_sec = round(time.monotonic() - started, 3)
+                summary.interrupted = (
+                    summary.succeeded + summary.failed + summary.skipped < summary.total
+                )
+                await _io(
+                    atomic_write,
+                    self._output_dir / f"run_{summary.run_id}.json",
+                    json.dumps(summary.to_dict(), indent=2) + "\n",
+                )
+        return summary
 
     async def _process(
         self,

@@ -150,13 +150,9 @@ async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
         options = {}
         if args.max_pixels is not None:
             options["max_pixels"] = args.max_pixels
-        parser = create_parser(model.name, client, **options)
-        try:
+        async with create_parser(model.name, client, **options) as parser:
             pipeline = Pipeline(parser, args.output or args.input, config=config)
-        except BaseException:
-            await parser.aclose()
-            raise
-        return await pipeline.arun(args.input)
+            return await pipeline.arun(args.input)
 
 
 def _run_alto(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
