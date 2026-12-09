@@ -38,7 +38,12 @@ def ocr_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--server-url", default="http://localhost:8000/v1")
     parser.add_argument("--infer-concurrency", type=int, default=1)
-    parser.add_argument("--queue-depth", type=int, default=32)
+    parser.add_argument(
+        "--queue-depth",
+        type=int,
+        default=32,
+        help="Deprecated. Accepted for compatibility with existing scripts.",
+    )
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--max-completion-tokens", type=int, default=8192)
@@ -145,12 +150,13 @@ async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
         options = {}
         if args.max_pixels is not None:
             options["max_pixels"] = args.max_pixels
-        async with create_parser(model.name, client, **options) as parser:
-            return await Pipeline(
-                parser,
-                args.output or args.input,
-                config=config,
-            ).arun(args.input)
+        parser = create_parser(model.name, client, **options)
+        try:
+            pipeline = Pipeline(parser, args.output or args.input, config=config)
+        except BaseException:
+            await parser.aclose()
+            raise
+        return await pipeline.arun(args.input)
 
 
 def _run_alto(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

@@ -116,6 +116,9 @@ async def test_cancellation_drains_owned_encoding_before_cleanup(monkeypatch):
         closing = asyncio.create_task(parser.aclose())
         await asyncio.sleep(0)
         assert not closing.done()
+        with Image.new("RGB", (28, 28)) as incoming:
+            with pytest.raises(RuntimeError, match="Parser is closed"):
+                await parser.parse(incoming)
         closing.cancel()
         release.set()
         with pytest.raises(asyncio.CancelledError):

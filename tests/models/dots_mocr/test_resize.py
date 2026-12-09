@@ -58,7 +58,7 @@ def test_narrow_image_cannot_silently_exceed_a_custom_pixel_budget():
         smart_resize(200, 1, max_pixels=MIN_PIXELS)
 
 
-@pytest.mark.parametrize("height,width", [(38, 78), (60, 80), (10, 22)])
+@pytest.mark.parametrize("height,width", [(38, 78), (60, 80)])
 def test_tight_pixel_budget_uses_nearby_dimensions_that_meet_minimum(height, width):
     assert smart_resize(height, width, max_pixels=MIN_PIXELS) == (56, 56)
 

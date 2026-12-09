@@ -35,7 +35,7 @@ The command recursively discovers JPEG, PNG, and TIFF page images. Configure the
 uv run ocr --input ./images --output ./output --model dots.mocr --server-url http://localhost:8000/v1 --served-model-name my-dots-mocr --infer-concurrency 8
 ```
 
-The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, retry, and queue settings.
+The client reads the server API key from `API_KEY`. Use `uv run ocr --help` for generation, timeout, and retry settings. `--infer-concurrency` limits the number of active page workers. The deprecated `--queue-depth` option is accepted for compatibility with existing scripts.
 
 ### Output layout
 
@@ -61,7 +61,7 @@ Completed runs print a JSON summary to stdout and save it as `run_<id>.json`. Lo
 
 ### Resuming and pixel limits
 
-The default `--resume successful` skips completed pages when source content, processing settings, and saved results still match. Failed and truncated pages are retried. Changes to concurrency and queue depth preserve resume eligibility.
+The default `--resume successful` skips completed pages when source content, processing settings, and saved results still match. Failed and truncated pages are retried. Changes to concurrency preserve resume eligibility.
 
 - `--resume bounds` also retries pages containing boxes outside the image bounds.
 - `--resume any` skips verified saved responses, including parsing failures and truncation. Input and request failures remain eligible for retry.

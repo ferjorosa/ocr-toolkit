@@ -122,7 +122,6 @@ class DotsMOCRParser(Parser):
         self._client = client
         self._owns_client = owns_client
         self._owns_encode_executor = encode_executor is None
-        self._closed = False
         self._close_task: asyncio.Task[None] | None = None
         self.min_pixels = min_pixels
         self.max_pixels = max_pixels
@@ -134,7 +133,7 @@ class DotsMOCRParser(Parser):
     @property
     def encode_executor(self) -> ThreadPoolExecutor:
         """The CPU-bound preprocessing pool, created lazily if unset."""
-        if self._closed:
+        if self._close_task is not None:
             raise RuntimeError("Parser is closed")
         if self._encode_executor is None:
             import os
@@ -169,7 +168,6 @@ class DotsMOCRParser(Parser):
     async def aclose(self) -> None:
         """Drain owned resources once, including when a close waiter is cancelled."""
         if self._close_task is None:
-            self._closed = True
             self._close_task = asyncio.create_task(self._close_resources())
         try:
             await asyncio.shield(self._close_task)
@@ -217,7 +215,7 @@ class DotsMOCRParser(Parser):
             Cells with bboxes in original-image pixel coordinates, or the raw
             response when parsing fails (``filtered=True``).
         """
-        if self._closed:
+        if self._close_task is not None:
             if close_image:
                 image.close()
             raise RuntimeError("Parser is closed")

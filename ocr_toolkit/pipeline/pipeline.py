@@ -220,21 +220,14 @@ class Pipeline:
         configuration: dict[str, Any],
         summary: RunSummary,
     ) -> None:
-        queue: asyncio.Queue[ImageSpec | None] = asyncio.Queue(self._config.queue_depth)
+        pending = iter(images)
         workers = min(self._config.infer_concurrency, len(images))
 
-        async def feed() -> None:
-            for image in images:
-                await queue.put(image)
-            for _ in range(workers):
-                await queue.put(None)
-
         async def worker() -> None:
-            while (image := await queue.get()) is not None:
+            for image in pending:
                 await self._process_image(image, configuration, summary)
 
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(feed())
             for _ in range(workers):
                 tasks.create_task(worker())
 

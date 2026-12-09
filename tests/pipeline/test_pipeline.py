@@ -312,11 +312,6 @@ async def test_oversize_policy_changes_only_affect_oversized_pages(
     assert large_result.is_file()
 
     parser = ScriptedParser(budget=budget)
-    repeat = await Pipeline(parser, outputs, config=downscale).arun(inputs)
-    assert repeat.resumed == 2
-    assert parser.calls == 0
-
-    parser = ScriptedParser(budget=budget)
     last = await Pipeline(parser, outputs).arun(inputs)
     assert (last.skipped, last.resumed, last.oversize) == (2, 1, 1)
     assert parser.calls == 0

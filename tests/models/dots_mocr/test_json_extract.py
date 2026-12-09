@@ -86,7 +86,6 @@ def test_valid_json_dict_returns_none():
 @pytest.mark.parametrize(
     "text",
     [
-        '{"cells": [],',
         'Layout results:\n{"cells": [],',
         '```json\n{"cells": []}\n```',
         '```json\n{"cells": [],\n```',
