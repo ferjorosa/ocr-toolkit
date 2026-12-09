@@ -11,9 +11,10 @@ import json
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from PIL import Image
 
-from ocr_toolkit.inference.client import InferenceResult
+from ocr_toolkit.inference.client import InferenceResult, VLLMClient
 from ocr_toolkit.models.dots_mocr.parser import PROMPT_LAYOUT_ALL, DotsMOCRParser
 from ocr_toolkit.models.dots_mocr.resize import smart_resize
 from ocr_toolkit.models.result import ParseResult
@@ -135,16 +136,37 @@ async def test_parse_json_failure_returns_filtered():
         assert (result.total_prompt_tokens, result.total_completion_tokens) == (10, 20)
 
 
-async def test_parse_truncated_json_returns_filtered():
-    """A response that truncates mid-JSON should be flagged, not crash."""
-    client = _mock_client('[{"bbox": [0, 0, 100, 100], "category": "Tex')
+async def test_truncation_reason_survives_a_syntactically_complete_response():
+    client = _mock_client("[]")
+    client.infer.return_value = InferenceResult("[]", "length", 10, 20, 0.1)
     async with DotsMOCRParser(client) as parser:
-        img = Image.new("RGB", (800, 600), (255, 255, 255))
+        result = await parser.parse(Image.new("RGB", (80, 60)))
+    assert result.finish_reason == "length"
+    assert result.cells == []
 
-        result = await parser.parse(img)
 
-        assert result.filtered is True
-        assert result.cells is None
+async def test_malformed_block_rejects_whole_page_and_preserves_diagnostics():
+    blocks = [
+        {"bbox": [0, 0, 10, 10], "category": "Text", "text": "Valid prefix"},
+        {"bbox": [0, 0, 1], "category": "Text"},
+    ]
+    raw = json.dumps(blocks)
+    client = _mock_client(raw)
+    async with DotsMOCRParser(client) as parser:
+        result = await parser.parse(Image.new("RGB", (80, 60)))
+    assert result.filtered
+    assert result.cells is None
+    assert result.error
+    assert result.raw_response == raw
+    assert result.model_id == "dots.mocr"
+    assert result.total_completion_tokens == 20
+    assert ParseResult.from_json(result.to_json()) == result
+
+
+@pytest.mark.parametrize("options", [{"max_pixels": 0}, {"image_quality": 101}])
+def test_invalid_parser_options_rejected(options):
+    with pytest.raises(ValueError):
+        DotsMOCRParser(AsyncMock(spec=VLLMClient), **options)
 
 
 async def test_pipeline_retries_malformed_object_with_nested_empty_array(tmp_path):
