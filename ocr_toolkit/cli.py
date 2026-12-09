@@ -20,54 +20,73 @@ from ocr_toolkit.pipeline.config import OversizeMode, ResumeMode
 logger = logging.getLogger(__name__)
 
 
-def _arguments() -> argparse.ArgumentParser:
+def ocr_main(argv: list[str] | None = None) -> int:
+    """Run image OCR from the command line."""
     parser = argparse.ArgumentParser(
-        prog="ocr-toolkit", description="OCR and ALTO export for page images."
+        prog="ocr", description="Generate OCR JSON for an image directory."
     )
-    commands = parser.add_subparsers(dest="command", required=True)
-    ocr = commands.add_parser("ocr", help="Generate OCR JSON for an image directory.")
-    ocr.add_argument(
+    parser.add_argument(
         "--input", type=Path, required=True, help="JPEG/PNG/TIFF directory."
     )
-    ocr.add_argument(
+    parser.add_argument(
         "--output", type=Path, help="Output root; defaults to the input root."
     )
-    ocr.add_argument("--model", choices=supported_models(), default="dots.mocr")
-    ocr.add_argument("--served-model-name", help="Model name or alias on the server.")
-    ocr.add_argument("--server-url", default="http://localhost:8000/v1")
-    ocr.add_argument("--infer-concurrency", type=int, default=1)
-    ocr.add_argument("--queue-depth", type=int, default=32)
-    ocr.add_argument("--temperature", type=float, default=0.1)
-    ocr.add_argument("--top-p", type=float, default=1.0)
-    ocr.add_argument("--max-completion-tokens", type=int, default=8192)
-    ocr.add_argument("--timeout", type=float, default=300.0)
-    ocr.add_argument("--max-retries", type=int, default=1)
-    ocr.add_argument("--repetition-detection", action="store_true")
-    ocr.add_argument(
+    parser.add_argument("--model", choices=supported_models(), default="dots.mocr")
+    parser.add_argument(
+        "--served-model-name", help="Model name or alias on the server."
+    )
+    parser.add_argument("--server-url", default="http://localhost:8000/v1")
+    parser.add_argument("--infer-concurrency", type=int, default=1)
+    parser.add_argument("--queue-depth", type=int, default=32)
+    parser.add_argument("--temperature", type=float, default=0.1)
+    parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--max-completion-tokens", type=int, default=8192)
+    parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument("--max-retries", type=int, default=1)
+    parser.add_argument("--repetition-detection", action="store_true")
+    parser.add_argument(
         "--max-pixels", type=int, help="Defaults to the model's pixel budget."
     )
-    ocr.add_argument("--on-oversize", choices=("skip", "downscale"), default="skip")
-    ocr.add_argument(
+    parser.add_argument("--on-oversize", choices=("skip", "downscale"), default="skip")
+    parser.add_argument(
         "--resume",
         choices=("successful", "bounds", "any", "none"),
         default="successful",
     )
-    ocr.add_argument("--verbose", action="store_true")
-    alto = commands.add_parser("alto", help="Export OCR page JSON as ALTO XML.")
-    alto.add_argument(
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    _configure_logging(args.verbose)
+    return _run_ocr(args, parser)
+
+
+def alto_main(argv: list[str] | None = None) -> int:
+    """Export saved OCR results from the command line."""
+    parser = argparse.ArgumentParser(
+        prog="alto", description="Export OCR page JSON as ALTO XML."
+    )
+    parser.add_argument(
         "--input", type=Path, required=True, help="Page JSON file or directory."
     )
-    alto.add_argument(
+    parser.add_argument(
         "--output", type=Path, help="Output directory. Defaults to the input directory."
     )
-    alto.add_argument(
+    parser.add_argument(
         "--on-invalid-box",
         choices=("drop-document", "drop-box"),
         default="drop-document",
         help="Drop the page's XML or only the invalid box (default: %(default)s).",
     )
-    alto.add_argument("--verbose", action="store_true")
-    return parser
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    _configure_logging(args.verbose)
+    return _run_alto(args, parser)
+
+
+def _configure_logging(verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.INFO if verbose else logging.WARNING,
+        format="%(levelname)s %(message)s",
+    )
 
 
 async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
@@ -88,19 +107,6 @@ async def _run(args: argparse.Namespace, config: PipelineConfig) -> RunSummary:
                 args.output or args.input,
                 config=config,
             ).arun(args.input)
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Run the selected command, returning 1 for failures and 2 for bad arguments."""
-    parser = _arguments()
-    args = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO if args.verbose else logging.WARNING,
-        format="%(levelname)s %(message)s",
-    )
-    if args.command == "alto":
-        return _run_alto(args, parser)
-    return _run_ocr(args, parser)
 
 
 def _run_alto(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
