@@ -11,12 +11,8 @@ from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
 
-from ocr_toolkit.alignment import (
-    BlockAlignment,
-    KrakenAligner,
-    PageAlignment,
-    aligned_words,
-)
+from ocr_toolkit.alignment import BlockAlignment, PageAlignment, aligned_words
+from ocr_toolkit.alignment.kraken import KrakenAligner, has_alignable_text
 from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.geometry import InvalidBoxPolicy, filter_blocks, validate_box_policy
 from ocr_toolkit.models.result import LayoutBlock, ParseResult
@@ -160,6 +156,8 @@ class _WordExport:
         if not self.single_image and not images.is_dir():
             raise ValueError(f"Image path does not exist: {images}")
         self.device = device
+        self._indexed_folder: Path | None = None
+        self._by_stem: dict[str, list[Path]] = {}
 
     @cached_property
     def aligner(self) -> KrakenAligner:
@@ -176,11 +174,16 @@ class _WordExport:
         folder = self.images / path.parent.relative_to(self.root)
         if Path(source_name).suffix.lower() in IMAGE_EXTENSIONS:
             return folder / source_name
-        matches = [
-            p
-            for p in folder.iterdir()
-            if p.stem == source_name and p.suffix.lower() in IMAGE_EXTENSIONS
-        ]
+        # Discovery visits each folder's pages together. Keep only that folder's
+        # index, and build it only for JSON names without an image extension.
+        if folder != self._indexed_folder:
+            by_stem: dict[str, list[Path]] = {}
+            for scan in folder.iterdir():
+                if scan.suffix.lower() in IMAGE_EXTENSIONS and scan.is_file():
+                    by_stem.setdefault(scan.stem, []).append(scan)
+            self._by_stem = by_stem
+            self._indexed_folder = folder
+        matches = self._by_stem.get(source_name, [])
         if len(matches) != 1:
             raise ValueError(
                 f"Expected one matching scan for {path.name}, found {len(matches)}"
@@ -260,7 +263,9 @@ def _export_page(
                 raise ValueError(
                     f"Image size {image.size} does not match OCR size {expected}"
                 )
-            alignment = words.aligner.align_page(image, blocks)
+            alignment = {}
+            if any(has_alignable_text(block) for _, block in blocks):
+                alignment = words.aligner.align_page(image, blocks)
     xml = _serialize(page.result, source_name, blocks, alignment)
     if page.malformed_boxes:
         logger.warning(

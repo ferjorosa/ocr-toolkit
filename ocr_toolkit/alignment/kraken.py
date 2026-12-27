@@ -19,6 +19,42 @@ _REVISION = "f7fd70f3fd22b615f41bada4674ac2462f938339"
 _SHA256 = "15313b51ace64cbfa81f8f6ef25ad64f04e5a6fb7f7823e67b107527bc081ac9"
 
 
+def _recognizer_path(hub: Any, cache_dir: Path | None) -> Path:
+    """Fetch the pinned recognizer and verify cached and downloaded weights."""
+    path = Path(
+        hub.hf_hub_download(
+            repo_id=_REPO,
+            filename="medium.safetensors",
+            revision=_REVISION,
+            cache_dir=cache_dir,
+            token=False,
+        )
+    )
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != _SHA256:
+            raise ValueError(f"Kraken recognizer checksum mismatch at {path}")
+    return path
+
+
+def _apply_cuda_alignment_workaround(net: Any, torch: Any) -> None:
+    """Keep Kraken 7.3's forced alignment tensors on the same device as emissions."""
+    # Kraken yields inside Fabric's CUDA context but moves emissions to CPU.
+    # Switch devices only while the caller builds the labels and trellis.
+    predict = net.predict
+
+    def cpu_records(*args, **kwargs):
+        for record in predict(*args, **kwargs):
+            with torch.device("cpu"):
+                yield record
+
+    net.predict = cpu_records
+
+
+def has_alignable_text(block: LayoutBlock) -> bool:
+    """Skip pictures and blocks without words before requesting a model."""
+    return block["category"] != "Picture" and bool(block.get("text", "").strip())
+
+
 class KrakenAligner:
     """
     Load Kraken's bundled BLLA and the historical PP-OCRv6 Medium recognizer.
@@ -68,44 +104,13 @@ class KrakenAligner:
             accelerator=device, device=devices, num_line_workers=0, batch_size=1
         )
 
-        path = Path(
-            hub.hf_hub_download(
-                repo_id=_REPO,
-                filename="medium.safetensors",
-                revision=_REVISION,
-                cache_dir=cache_dir,
-                token=False,
-            )
-        )
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != _SHA256:
-                raise ValueError(f"Kraken recognizer checksum mismatch at {path}")
+        path = _recognizer_path(hub, cache_dir)
         self._segmenter = tasks.SegmentationTaskModel.load_model()
         self._recognizer = tasks.RecognitionTaskModel.load_model(path)
         net = self._recognizer.net
         self._forced = tasks.ForcedAlignmentTaskModel([net])
         if device == "cuda":
-            # Kraken 7.3 yields inside Fabric's CUDA context, but forced alignment
-            # moves emissions to CPU. Allocate its labels and trellis there too.
-            predict = net.predict
-
-            def cpu_records(*args, **kwargs):
-                for record in predict(*args, **kwargs):
-                    with torch.device("cpu"):
-                        yield record
-
-            net.predict = cpu_records
-
-    def recognize(self, image: Image.Image) -> list[str]:
-        """Return raw Kraken readings in detected line order, borrowing the image."""
-        segmentation = self._segmenter.predict(image, self._segmentation_config)
-        return self._read_lines(image, segmentation)
-
-    def _read_lines(self, image: Image.Image, segmentation: Any) -> list[str]:
-        records = self._recognizer.predict(
-            image, segmentation, self._recognition_config
-        )
-        return [record.prediction for record in records]
+            _apply_cuda_alignment_workaround(net, torch)
 
     def _segment_crop(self, image: Image.Image, page_height: int) -> Any | None:
         # BLLA normally scales a whole page to a fixed height. Keep the same
@@ -138,8 +143,10 @@ class KrakenAligner:
         segmentation = self._segment_crop(image, page_height)
         if segmentation is None or not segmentation.lines:
             return {}
-        readings = self._read_lines(image, segmentation)
-        assignments = assign_lines(words, readings)
+        records = self._recognizer.predict(
+            image, segmentation, self._recognition_config
+        )
+        assignments = assign_lines(words, [record.prediction for record in records])
         lines, positions = [], []
         for line, indices in zip(segmentation.lines, assignments, strict=True):
             if indices:
@@ -163,14 +170,13 @@ class KrakenAligner:
         """Align prefiltered blocks independently, returning original page pixels."""
         page = {}
         for index, block in blocks:
-            text = block.get("text", "")
-            if block["category"] == "Picture" or not text.strip():
+            if not has_alignable_text(block):
                 continue
             left, top, right, bottom = map(round, block["bbox"])
             if left >= right or top >= bottom:
                 continue
             with image.crop((left, top, right, bottom)) as crop:
-                boxes = self.align_block(crop, text, page_height=image.height)
+                boxes = self.align_block(crop, block["text"], page_height=image.height)
             page[index] = {
                 i: (x0 + left, y0 + top, x1 + left, y1 + top)
                 for i, (x0, y0, x1, y1) in boxes.items()

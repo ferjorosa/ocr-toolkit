@@ -1,6 +1,7 @@
 """Exercise image pairing and word-level batch export without model downloads."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 from xml.etree import ElementTree as ET
@@ -94,6 +95,52 @@ def test_explicit_scan_and_default_cpu(tmp_path, result, backend):
     backend.assert_called_once_with(device="cpu")
     doc = ET.parse(tmp_path / "page.xml")
     assert doc.findtext(".//{*}fileName") == "original.tif"
+
+
+def test_index_scans_once_per_folder_only_for_plain_json(
+    tmp_path, result, backend, monkeypatch
+):
+    for volume, suffix in (("one", ".jpg"), ("two", ".PNG"), ("exact", ".jpg")):
+        folder = tmp_path / volume
+        for stem in ("a", "b"):
+            scan(folder / (stem + suffix))
+            name = stem + suffix if volume == "exact" else stem
+            (folder / f"{name}.json").write_text(result.to_json())
+
+    visited = []
+    iterdir = Path.iterdir
+
+    def track(folder):
+        visited.append(folder.name)
+        return iterdir(folder)
+
+    monkeypatch.setattr(Path, "iterdir", track)
+    counts = export_alto(tmp_path, images=tmp_path, on_invalid_box="drop-box")
+    assert counts["exported"] == 6
+    assert sorted(visited) == ["one", "two"]
+    for volume, name in (("one", "a.jpg"), ("two", "a.PNG")):
+        doc = ET.parse(tmp_path / volume / "a.xml")
+        assert doc.findtext(".//{*}fileName") == name
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        [],
+        [{"category": "Picture", "bbox": [1, 1, 20, 20], "text": "illustration"}],
+        [{"category": "Text", "bbox": [1, 1, 20, 20], "text": "  "}],
+        [{"category": "Text", "bbox": [-1, 1, 20, 20], "text": "dropped"}],
+    ],
+)
+def test_no_retained_text_exports_without_loading_kraken(
+    tmp_path, result, backend, cells
+):
+    (tmp_path / "page.json").write_text(replace(result, cells=cells).to_json())
+    scan(tmp_path / "page.png")
+    counts = export_alto(tmp_path, images=tmp_path, on_invalid_box="drop-box")
+    assert counts["exported"] == 1
+    assert ET.parse(tmp_path / "page.xml").find(".//{*}String") is None
+    backend.assert_not_called()
 
 
 def test_invalid_document_and_skipped_pages_never_need_models(

@@ -39,15 +39,18 @@ def test_load_once_and_reuse_across_images(backend, device, devices):
     torch, hub, tasks, weights = backend
     torch.cuda.is_available.return_value = True
     segmenter = tasks.SegmentationTaskModel.load_model.return_value
+    segmenter.seg_models = [SimpleNamespace(input=(1, 1, 1800, 0))]
+    segmenter.predict.return_value = Segmentation([Line()])
     recognizer = tasks.RecognitionTaskModel.load_model.return_value
-    recognizer.predict.return_value = [
-        SimpleNamespace(prediction="línea 1"),
-        SimpleNamespace(prediction="línea 2"),
-    ]
+    recognizer.predict.return_value = [Record("linea")]
+    forced = tasks.ForcedAlignmentTaskModel.return_value
+    forced.predict.return_value = SimpleNamespace(lines=[Record("línea")])
     aligner = KrakenAligner(device=device, cache_dir=weights.parent)
     with Image.new("RGB", (100, 80)) as image:
         for _ in range(2):
-            assert aligner.recognize(image) == ["línea 1", "línea 2"]
+            assert aligner.align_block(image, "línea", page_height=80) == {
+                0: (0, 1, 5, 9)
+            }
         assert image.getpixel((0, 0)) == (0, 0, 0)
     hub.hf_hub_download.assert_called_once_with(
         repo_id=kraken._REPO,
@@ -59,9 +62,9 @@ def test_load_once_and_reuse_across_images(backend, device, devices):
     tasks.SegmentationTaskModel.load_model.assert_called_once_with()
     tasks.RecognitionTaskModel.load_model.assert_called_once_with(weights)
     tasks.ForcedAlignmentTaskModel.assert_called_once_with([recognizer.net])
-    assert segmenter.predict.call_count == recognizer.predict.call_count == 2
     assert recognizer.predict.call_args.args[1] is segmenter.predict.return_value
-    for model in (segmenter, recognizer):
+    for model in (segmenter, recognizer, forced):
+        assert model.predict.call_count == 2
         config = model.predict.call_args.args[-1]
         assert config.accelerator == device
         assert config.device == devices

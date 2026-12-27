@@ -135,7 +135,7 @@ By default, the exporter produces block-level ALTO v3.0 XML, maps model-specific
 
 #### Word boxes with Kraken
 
-Pass `--images` to align the saved transcription against the original scans. Install the optional dependencies with `uv sync --locked --extra kraken`. The first run downloads the recognizer. See [model caching](#optional-kraken-recognition) for offline use.
+Pass `--images` to align the saved transcription against the original scans. Install the optional dependencies with `uv sync --locked --extra kraken`. The first page with text to align triggers model loading. See [model caching](#optional-kraken-alignment) for offline use.
 
 ```sh
 # One JSON file and its scan on CPU
@@ -235,7 +235,7 @@ Word-level export produces exactly one `String` per whitespace-delimited word, e
 - Word-level export normalizes whitespace to one `SP` between words. The source JSON remains unchanged.
 - Omit `alignment` for the original paragraph-only output. Pass `{}` to give every word paragraph coordinates.
 
-### Optional Kraken recognition
+### Optional Kraken alignment
 
 For saved pages, `export_alto(Path("output"), Path("alto"), images=Path("images"), device="cuda")` runs the same batch export as the CLI. For in-memory pages, reuse one aligner per worker across images. The default device is CPU. CUDA requires a compatible PyTorch installation and driver.
 
@@ -260,7 +260,7 @@ if blocks is not None:
 
 Kraken bundles the BLLA line segmenter. On first use, the aligner downloads a pinned revision of [PP-OCRv6 Medium](https://huggingface.co/small-models-for-glam/kraken-ppocrv6-medium) and verifies its SHA-256 checksum. It uses the Hugging Face cache by default. Pass `cache_dir=Path("models")` to choose another location. Once cached, set `HF_HUB_OFFLINE=1` to run offline.
 
-`align_block(crop, text, page_height=...)` returns word boxes relative to a single crop. The original page height keeps line detection at the page's scale. Use `recognize(image)` for the raw Kraken readings in line order.
+`align_block(crop, text, page_height=...)` returns word boxes relative to a single crop. The original page height keeps line detection at the page's scale.
 
 ### Programmatic batches
 
