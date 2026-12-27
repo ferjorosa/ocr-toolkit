@@ -10,7 +10,7 @@ OCR for document images via vLLM, with structured JSON, ALTO XML v3.0, and plain
 
 ## Quick start
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Requires Python 3.12–3.14 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
 git clone https://github.com/ferjorosa/ocr-toolkit.git
@@ -218,6 +218,30 @@ Word-level export produces exactly one `String` per whitespace-delimited word, e
 - Boxes use `(left, top, right, bottom)` in original page pixels. Missing, invalid or out-of-block boxes use paragraph geometry. The existing invalid-block policy runs first.
 - Word-level export normalizes whitespace to one `SP` between words. The source JSON remains unchanged.
 - Omit `alignment` for the original paragraph-only output. Pass `{}` to give every word paragraph coordinates.
+
+### Optional Kraken recognition
+
+Install the `kraken` extra to include Kraken and PyTorch.
+
+```sh
+uv sync --locked --extra kraken
+```
+
+Create one aligner per worker and reuse it across images. The default device is CPU. For the first visible NVIDIA GPU, use `device="cuda"` with a CUDA-enabled PyTorch installation and a compatible driver.
+
+```python
+from PIL import Image
+
+from ocr_toolkit.alignment import KrakenAligner
+
+aligner = KrakenAligner(device="cuda")
+with Image.open("page.jpg") as image:
+    lines = aligner.recognize(image)
+```
+
+Kraken bundles the BLLA line segmenter. On first use, the aligner downloads a pinned revision of [PP-OCRv6 Medium](https://huggingface.co/small-models-for-glam/kraken-ppocrv6-medium) and verifies its SHA-256 checksum. It uses the Hugging Face cache by default. Pass `cache_dir=Path("models")` to choose another location. Once cached, set `HF_HUB_OFFLINE=1` to run offline.
+
+`recognize` returns raw Kraken text in detected line order. It does not yet align dots.mocr words or change the `alto` command.
 
 ### Programmatic batches
 
