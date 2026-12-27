@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ocr_toolkit.alignment import BlockAlignment, PageAlignment, aligned_words
 from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.geometry import InvalidBoxPolicy, filter_blocks, validate_box_policy
 from ocr_toolkit.models.result import LayoutBlock, ParseResult
 from ocr_toolkit.pipeline.writer import atomic_write
 
 logger = logging.getLogger(__name__)
+_FALLBACK_TAG = "paragraph-fallback"
 _ALTO_NS = "http://www.loc.gov/standards/alto/ns-v3#"
 _ALTO_SCHEMA = "https://www.loc.gov/standards/alto/v3/alto-3-0.xsd"
 _INVALID_XML_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -25,6 +28,7 @@ def to_alto_xml(
     result: ParseResult,
     *,
     source_image_filename: str,
+    alignment: PageAlignment | None = None,
     on_invalid_box: InvalidBoxPolicy = "drop-document",
 ) -> str | None:
     """
@@ -32,19 +36,27 @@ def to_alto_xml(
 
     Boxes must have positive area and fit within the original image, including
     its edges. The drop-box policy omits invalid blocks and their text.
+    Supply alignment by one-based block number for one String per word.
+    Word indices start at zero within each block, using text.split() order.
+    Each unlocated word uses tagged paragraph coordinates.
     """
     blocks = filter_blocks(result, on_invalid_box=on_invalid_box)
     if blocks is None:
         return None
-    return _serialize(result, source_image_filename, blocks)
+    return _serialize(result, source_image_filename, blocks, alignment)
 
 
 def _serialize(
     result: ParseResult,
     source_image_filename: str,
     blocks: list[tuple[int, LayoutBlock]],
+    alignment: PageAlignment | None = None,
 ) -> str:
     """Write the selected blocks in result order with stable IDs."""
+    if alignment is not None:
+        count = len(result.cells or [])
+        if any(type(i) is not int or not 1 <= i <= count for i in alignment):
+            raise ValueError("Alignment keys must be one-based block numbers")
     alto = ET.Element(
         "alto",
         {
@@ -70,7 +82,7 @@ def _serialize(
 
     page_width, page_height = result.page_width, result.page_height
     page_size = {"WIDTH": str(page_width), "HEIGHT": str(page_height)}
-    layout = ET.SubElement(alto, "Layout")
+    layout = ET.Element("Layout")
     page = ET.SubElement(
         layout,
         "Page",
@@ -81,19 +93,18 @@ def _serialize(
     )
     block_types = _DOTS_MOCR_BLOCK_TYPES if model == "dots.mocr" else {}
     for index, cell in blocks:
-        x0, y0, x1, y1 = cell["bbox"]
-        geometry = {
-            "HPOS": str(x0),
-            "VPOS": str(y0),
-            "WIDTH": str(x1 - x0),
-            "HEIGHT": str(y1 - y0),
-        }
+        geometry = _geometry(cell["bbox"])
         block_type = block_types.get(cell["category"], "TextBlock")
         block_id = f"B{index}"
         block = ET.SubElement(print_space, block_type, {"ID": block_id, **geometry})
-        text = _INVALID_XML_CHARS.sub("", cell.get("text", ""))
-        if text and block_type != "Illustration":
-            _add_text(block, block_type, block_id, geometry, text)
+        if block_type != "Illustration" and cell.get("text"):
+            boxes = alignment.get(index, {}) if alignment is not None else None
+            _add_text(block, block_type, block_id, geometry, cell, boxes)
+
+    if alignment is not None and layout.find(".//String[@TAGREFS]") is not None:
+        tags = ET.SubElement(alto, "Tags")
+        ET.SubElement(tags, "OtherTag", ID=_FALLBACK_TAG, LABEL="Paragraph fallback")
+    alto.append(layout)
 
     dropped = len(result.cells or []) - len(blocks)
     if dropped:
@@ -121,18 +132,48 @@ def export_alto(
     )
 
 
+def _geometry(bbox: Sequence[float]) -> dict[str, str]:
+    """Convert page-pixel corners to ALTO position and size."""
+    x0, y0, x1, y1 = bbox
+    return {
+        "HPOS": str(x0),
+        "VPOS": str(y0),
+        "WIDTH": str(x1 - x0),
+        "HEIGHT": str(y1 - y0),
+    }
+
+
 def _add_text(
     block: ET.Element,
     block_type: str,
     block_id: str,
     geometry: dict[str, str],
-    text: str,
+    cell: LayoutBlock,
+    boxes: BlockAlignment | None,
 ) -> None:
-    """Store a block's transcription in one line and retain text within tables."""
+    """Preserve the logical block line, including text nested inside tables."""
+    text = cell["text"]
+    content = _INVALID_XML_CHARS.sub("", text)
+    if not content or (boxes is not None and not content.strip()):
+        return
     if block_type == "ComposedBlock":
         block = ET.SubElement(block, "TextBlock", {"ID": f"{block_id}_T", **geometry})
     line = ET.SubElement(block, "TextLine", {"ID": f"{block_id}_L", **geometry})
-    ET.SubElement(line, "String", {"CONTENT": text, **geometry})
+    if boxes is None:
+        ET.SubElement(line, "String", {"CONTENT": content, **geometry})
+        return
+
+    for word, box in aligned_words(text, cell["bbox"], boxes):
+        content = _INVALID_XML_CHARS.sub("", word)
+        if not content:
+            continue
+        if len(line):
+            ET.SubElement(line, "SP")
+        if box is None:
+            attributes = {"CONTENT": content, "TAGREFS": _FALLBACK_TAG, **geometry}
+        else:
+            attributes = {"CONTENT": content, **_geometry(box)}
+        ET.SubElement(line, "String", attributes)
 
 
 def _export_page(

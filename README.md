@@ -183,6 +183,42 @@ asyncio.run(main())
 - Supplied `VLLMClient` instances remain caller-owned.
 - `to_alto_xml` returns `None` when the bounding-box policy drops the document.
 
+### Word-level ALTO with paragraph fallback
+
+Pass existing word coordinates to `to_alto_xml` through the Python API. The CLI continues to export paragraph geometry. The exporter reads every word from the original OCR text, so an alignment supplies only positions and boxes.
+
+```python
+from ocr_toolkit import ParseResult
+from ocr_toolkit.exporters import to_alto_xml
+
+result = ParseResult(
+    cells=[{"category": "Text", "bbox": [10, 20, 280, 140], "text": "En el año 1654"}],
+    raw_response="",
+    filtered=False,
+    finish_reason="stop",
+    page_width=300,
+    page_height=200,
+)
+xml = to_alto_xml(
+    result,
+    source_image_filename="scan.jpg",
+    alignment={
+        1: {
+            0: (10, 30, 45, 55),    # En
+            3: (200, 30, 265, 55),  # 1654
+        }
+    },
+)
+```
+
+Word-level export produces exactly one `String` per whitespace-delimited word, even if the entire paragraph is unmatched. In this example, `En` and `1654` use their own coordinates. The words `el` and `año` each get a separate `String` with the same paragraph box and `TAGREFS="paragraph-fallback"`. The tag refers to an `OtherTag` declared in the document and describes coordinate precision only. Each block retains its existing logical `TextLine`.
+
+- Alignment keys are one-based block numbers in `ParseResult.cells` before bounds filtering. The exporter retains the numbers of surviving blocks.
+- Within each block, use zero-based indices into the original `text.split()` list. Include only the words you located. Invalid indices raise `ValueError`.
+- Boxes use `(left, top, right, bottom)` in original page pixels. Missing, invalid or out-of-block boxes use paragraph geometry. The existing invalid-block policy runs first.
+- Word-level export normalizes whitespace to one `SP` between words. The source JSON remains unchanged.
+- Omit `alignment` for the original paragraph-only output. Pass `{}` to give every word paragraph coordinates.
+
 ### Programmatic batches
 
 Use `Pipeline` and `PipelineConfig` from `ocr_toolkit.pipeline`. `Pipeline` borrows its parser and can be reused across sequential runs:
