@@ -189,7 +189,6 @@ Pass existing word coordinates to `to_alto_xml` through the Python API. The CLI 
 
 ```python
 from ocr_toolkit import ParseResult
-from ocr_toolkit.alignment import WordAlignment
 from ocr_toolkit.exporters import to_alto_xml
 
 result = ParseResult(
@@ -204,10 +203,10 @@ xml = to_alto_xml(
     result,
     source_image_filename="scan.jpg",
     alignment={
-        1: [
-            WordAlignment(0, 2, (10, 30, 45, 55)),      # En
-            WordAlignment(10, 14, (200, 30, 265, 55)),  # 1654
-        ],
+        1: {
+            0: (10, 30, 45, 55),    # En
+            3: (200, 30, 265, 55),  # 1654
+        }
     },
 )
 ```
@@ -215,11 +214,10 @@ xml = to_alto_xml(
 Word-level export produces exactly one `String` per whitespace-delimited word, even if the entire paragraph is unmatched. In this example, `En` and `1654` use their own coordinates. The words `el` and `año` each get a separate `String` with the same paragraph box and `TAGREFS="paragraph-fallback"`. The tag refers to an `OtherTag` declared in the document and describes coordinate precision only. Each block retains its existing logical `TextLine`.
 
 - Alignment keys are one-based block numbers in `ParseResult.cells` before bounds filtering. The exporter retains the numbers of surviving blocks.
-- Each `WordAlignment(start, end, bbox)` refers to a whole whitespace-delimited word in the original block using zero-based Python character offsets, with `end` excluded. Supply non-overlapping spans in text order. Invalid source references raise `ValueError`.
-- Boxes use `(left, top, right, bottom)` in original page pixels. Omitted words, `bbox=None`, invalid boxes and boxes extending outside the parent block use paragraph geometry. The existing invalid-block policy runs first.
-- Omit `alignment` for the original paragraph-only output. Pass `{}` to mark all text as paragraph fallback. In word mode, reading `String/@CONTENT` and treating each `SP` as one space reconstructs the source text after XML sanitization.
-
-For batch export, `export_alto(..., align_page=callback)` calls `callback(json_path, blocks)` for each eligible page after filtering. Each entry in `blocks` is a pair of the block number and the layout block. Return the same alignment mapping as above. Use the supplied numbers because malformed boxes may already have been removed while loading the page.
+- Within each block, use zero-based indices into the original `text.split()` list. Include only the words you located. Invalid indices raise `ValueError`.
+- Boxes use `(left, top, right, bottom)` in original page pixels. Missing, invalid or out-of-block boxes use paragraph geometry. The existing invalid-block policy runs first.
+- Word-level export normalizes whitespace to one `SP` between words. The source JSON remains unchanged.
+- Omit `alignment` for the original paragraph-only output. Pass `{}` to give every word paragraph coordinates.
 
 ### Programmatic batches
 

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ocr_toolkit.alignment import PageAlignment, WordAlignment, aligned_words
+from ocr_toolkit.alignment import BlockAlignment, PageAlignment, aligned_words
 from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.geometry import InvalidBoxPolicy, filter_blocks, validate_box_policy
 from ocr_toolkit.models.result import LayoutBlock, ParseResult
@@ -18,7 +18,6 @@ from ocr_toolkit.pipeline.writer import atomic_write
 
 logger = logging.getLogger(__name__)
 _FALLBACK_TAG = "paragraph-fallback"
-_AlignPage = Callable[[Path, Sequence[tuple[int, LayoutBlock]]], PageAlignment]
 _ALTO_NS = "http://www.loc.gov/standards/alto/ns-v3#"
 _ALTO_SCHEMA = "https://www.loc.gov/standards/alto/v3/alto-3-0.xsd"
 _INVALID_XML_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -38,6 +37,7 @@ def to_alto_xml(
     Boxes must have positive area and fit within the original image, including
     its edges. The drop-box policy omits invalid blocks and their text.
     Supply alignment by one-based block number for one String per word.
+    Word indices start at zero within each block, using text.split() order.
     Each unlocated word uses tagged paragraph coordinates.
     """
     blocks = filter_blocks(result, on_invalid_box=on_invalid_box)
@@ -50,7 +50,7 @@ def _serialize(
     result: ParseResult,
     source_image_filename: str,
     blocks: list[tuple[int, LayoutBlock]],
-    alignment: PageAlignment | None,
+    alignment: PageAlignment | None = None,
 ) -> str:
     """Write the selected blocks in result order with stable IDs."""
     if alignment is not None:
@@ -98,8 +98,8 @@ def _serialize(
         block_id = f"B{index}"
         block = ET.SubElement(print_space, block_type, {"ID": block_id, **geometry})
         if block_type != "Illustration" and cell.get("text"):
-            words = alignment.get(index, ()) if alignment is not None else None
-            _add_text(block, block_type, block_id, geometry, cell, words)
+            boxes = alignment.get(index, {}) if alignment is not None else None
+            _add_text(block, block_type, block_id, geometry, cell, boxes)
 
     if alignment is not None and layout.find(".//String[@TAGREFS]") is not None:
         tags = ET.SubElement(alto, "Tags")
@@ -120,22 +120,14 @@ def export_alto(
     output_dir: Path | None = None,
     *,
     on_invalid_box: InvalidBoxPolicy = "drop-document",
-    align_page: _AlignPage | None = None,
 ) -> dict[str, int]:
-    """
-    Export a saved page or a directory of saved pages, returning outcome counts.
-
-    An optional aligner receives the page JSON path and numbered blocks after
-    filtering. Return an empty mapping to fall back for the entire page.
-    """
+    """Export a saved page or a directory of saved pages, returning outcome counts."""
     validate_box_policy(on_invalid_box)
     return export_pages(
         input_path,
         output_dir,
         suffix=".xml",
-        write_page=partial(
-            _export_page, on_invalid_box=on_invalid_box, align_page=align_page
-        ),
+        write_page=partial(_export_page, on_invalid_box=on_invalid_box),
         outcomes=("exported", "dropped_documents", "skipped", "failed"),
     )
 
@@ -157,47 +149,35 @@ def _add_text(
     block_id: str,
     geometry: dict[str, str],
     cell: LayoutBlock,
-    words: Sequence[WordAlignment] | None,
+    boxes: BlockAlignment | None,
 ) -> None:
     """Preserve the logical block line, including text nested inside tables."""
     text = cell["text"]
     content = _INVALID_XML_CHARS.sub("", text)
-    if not content or (words is not None and not content.strip()):
+    if not content or (boxes is not None and not content.strip()):
         return
     if block_type == "ComposedBlock":
         block = ET.SubElement(block, "TextBlock", {"ID": f"{block_id}_T", **geometry})
     line = ET.SubElement(block, "TextLine", {"ID": f"{block_id}_L", **geometry})
-    if words is None:
+    if boxes is None:
         ET.SubElement(line, "String", {"CONTENT": content, **geometry})
         return
 
-    cursor = 0
-    for word in aligned_words(text, cell["bbox"], words):
-        content = _INVALID_XML_CHARS.sub("", text[word.start : word.end])
+    for word, box in aligned_words(text, cell["bbox"], boxes):
+        content = _INVALID_XML_CHARS.sub("", word)
         if not content:
             continue
-        gap = _INVALID_XML_CHARS.sub("", text[cursor : word.start])
-        if gap == " " and len(line):
+        if len(line):
             ET.SubElement(line, "SP")
-        else:
-            # SP represents a single space. Keep tabs, newlines and runs of
-            # spaces verbatim without inventing whitespace-only word boxes.
-            content = gap + content
-        if word.bbox is None:
+        if box is None:
             attributes = {"CONTENT": content, "TAGREFS": _FALLBACK_TAG, **geometry}
         else:
-            attributes = {"CONTENT": content, **_geometry(word.bbox)}
+            attributes = {"CONTENT": content, **_geometry(box)}
         ET.SubElement(line, "String", attributes)
-        cursor = word.end
-    if cursor < len(text):
-        line[-1].attrib["CONTENT"] += _INVALID_XML_CHARS.sub("", text[cursor:])
 
 
 def _export_page(
-    path: Path,
-    destination: Path,
-    on_invalid_box: InvalidBoxPolicy,
-    align_page: _AlignPage | None,
+    path: Path, destination: Path, on_invalid_box: InvalidBoxPolicy
 ) -> str:
     """Apply the selected policy and atomically write one eligible page."""
     page = load_page(path)
@@ -210,8 +190,7 @@ def _export_page(
     if blocks is None:
         logger.warning("%s: dropped ALTO document with invalid bounding boxes", path)
         return "dropped_documents"
-    alignment = align_page(path, blocks) if align_page is not None else None
-    xml = _serialize(page.result, page.source_name, blocks, alignment)
+    xml = _serialize(page.result, page.source_name, blocks)
     if page.malformed_boxes:
         logger.warning(
             "%s: dropped %d malformed bounding box(es)", path, page.malformed_boxes
