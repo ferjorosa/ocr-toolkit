@@ -72,13 +72,11 @@ def test_cli_applies_box_policy_to_saved_json(tmp_path, capsys, policy, page_res
 
     assert alto_main(args) == 0
     counts = json.loads(capsys.readouterr().out)
-    assert counts == {
-        "exported": int(policy == "drop-box"),
-        "dropped_documents": int(policy == "drop-document"),
-        "skipped": 0,
-        "failed": 0,
-    }
+    assert counts["exported"] == int(policy == "drop-box")
+    assert counts["dropped_documents"] == int(policy == "drop-document")
+    assert counts["resumed"] == 0
     if policy == "drop-document":
+        assert counts["pages_per_second"] == 0.0
         assert not document.exists()
     else:
         xml = document.read_text(encoding="utf-8")
@@ -113,12 +111,10 @@ def test_batch_export_honors_toolkit_manifests(tmp_path, capsys, page_result):
     (input_dir / f"run_{'a' * 32}.json").write_text("{}", encoding="utf-8")
 
     assert alto_main(["--input", str(input_dir), "--output", str(output_dir)]) == 1
-    assert json.loads(capsys.readouterr().out) == {
-        "exported": 1,
-        "dropped_documents": 0,
-        "skipped": 1,
-        "failed": 1,
-    }
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["exported"] == 1
+    assert counts["skipped"] == 1
+    assert counts["failed"] == 1
     xml = output_dir / "volume" / "page.jpg.xml"
     assert set(output_dir.rglob("*.xml")) == {xml}
     assert ET.parse(xml).findtext(".//a:fileName", namespaces=NS) == "original.jpg"

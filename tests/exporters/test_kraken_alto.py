@@ -97,6 +97,41 @@ def test_explicit_scan_and_default_cpu(tmp_path, result, backend):
     assert doc.findtext(".//{*}fileName") == "original.tif"
 
 
+def test_resume_bypasses_json_scans_and_kraken(tmp_path, backend, capsys):
+    page = tmp_path / "page.jpg.json"
+    page.write_text("invalid JSON")
+    output = tmp_path / "page.jpg.xml"
+    output.write_text("<alto/>")
+    args = ["--input", str(page), "--images", str(tmp_path), "--resume"]
+
+    assert alto_main(args) == 0
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["resumed"] == 1
+    assert counts["exported"] == 0
+    assert counts["pages_per_second"] == 0.0
+    assert export_alto(page, images=tmp_path, resume=True)["resumed"] == 1
+    backend.assert_not_called()
+    assert output.read_text() == "<alto/>"
+
+
+def test_resume_realigns_only_empty_or_missing_xml(tmp_path, result, backend):
+    for name in ("done", "empty", "missing"):
+        (tmp_path / f"{name}.jpg.json").write_text(result.to_json())
+    for name in ("empty", "missing"):
+        scan(tmp_path / f"{name}.jpg")
+    (tmp_path / "done.jpg.xml").write_text("<alto/>")
+    (tmp_path / "empty.jpg.xml").touch()
+
+    counts = export_alto(
+        tmp_path, images=tmp_path, on_invalid_box="drop-box", resume=True
+    )
+    assert counts["exported"] == 2 and counts["resumed"] == 1
+    assert backend.return_value.align_page.call_count == 2
+    assert (tmp_path / "done.jpg.xml").read_text() == "<alto/>"
+    for name in ("empty", "missing"):
+        assert ET.parse(tmp_path / f"{name}.jpg.xml").find(".//{*}String") is not None
+
+
 def test_index_scans_once_per_folder_only_for_plain_json(
     tmp_path, result, backend, monkeypatch
 ):
@@ -151,12 +186,10 @@ def test_invalid_document_and_skipped_pages_never_need_models(
     (tmp_path / "bad.manifest.json").write_text(
         '{"schema_version":1,"status":"failed"}'
     )
-    assert export_alto(tmp_path, images=tmp_path) == {
-        "exported": 0,
-        "skipped": 1,
-        "dropped_documents": 1,
-        "failed": 0,
-    }
+    counts = export_alto(tmp_path, images=tmp_path)
+    assert counts["skipped"] == 1
+    assert counts["dropped_documents"] == 1
+    assert counts["pages_per_second"] == 0.0
     backend.assert_not_called()
 
 

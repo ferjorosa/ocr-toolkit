@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from ocr_toolkit.cli import txt_main
-from ocr_toolkit.exporters import to_plain_text
+from ocr_toolkit.exporters import export_text, to_plain_text
 from ocr_toolkit.models.result import ParseResult
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
 
@@ -62,6 +62,29 @@ def test_single_page_exports_text_with_malformed_boxes(tmp_path, capsys, page_re
     assert json.loads(path.read_text(encoding="utf-8")) == payload
 
 
+def test_resume_txt_keeps_completed_outputs_until_explicit_regeneration(
+    tmp_path, capsys, page_result
+):
+    page = tmp_path / "page.json"
+    page.write_text(page_result.to_json(), encoding="utf-8")
+    output = tmp_path / "page.txt"
+    output.write_text("previous")
+    args = ["--input", str(page), "--dehyphenate"]
+    assert txt_main([*args, "--resume"]) == 0
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["resumed"] == 1 and counts["exported"] == 0
+    assert counts["pages_per_second"] == 0.0
+    assert export_text(page, resume=True)["resumed"] == 1
+    assert output.read_text() == "previous"
+
+    assert txt_main(args) == 0
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["resumed"] == 0 and counts["exported"] == 1
+    assert output.read_text(encoding="utf-8") == to_plain_text(
+        page_result, dehyphenate=True
+    )
+
+
 def test_text_batch_checks_manifests_and_skips_empty_or_failed_pages(
     tmp_path, capsys, page_result
 ):
@@ -88,12 +111,11 @@ def test_text_batch_checks_manifests_and_skips_empty_or_failed_pages(
     (root / f"run_{'a' * 32}.json").write_text("{}", encoding="utf-8")
 
     assert txt_main(["--input", str(root), "--output", str(output)]) == 1
-    assert json.loads(capsys.readouterr().out) == {
-        "exported": 2,
-        "empty_skipped": 1,
-        "skipped": 2,
-        "failed": 1,
-    }
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["exported"] == 2
+    assert counts["empty_skipped"] == 1
+    assert counts["skipped"] == 2
+    assert counts["failed"] == 1
     expected = {output / "volume" / name for name in ("page.jpg.txt", "page.png.txt")}
     assert set(output.rglob("*.txt")) == expected
     for path in expected:

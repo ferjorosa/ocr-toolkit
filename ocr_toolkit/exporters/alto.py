@@ -126,8 +126,14 @@ def export_alto(
     on_invalid_box: InvalidBoxPolicy = "drop-document",
     images: Path | None = None,
     device: Literal["cpu", "cuda"] | None = None,
-) -> dict[str, int]:
-    """Export saved pages, optionally locating words on the matching scans."""
+    resume: bool = False,
+) -> dict[str, int | float]:
+    """
+    Export saved pages and return outcome counts, elapsed seconds and pages/s.
+
+    Set resume=True to trust non-empty XML files without checking inputs,
+    alignment mode or other settings. These pages count as resumed.
+    """
     validate_box_policy(on_invalid_box)
     if device is not None and images is None:
         raise ValueError("--device requires --images")
@@ -138,6 +144,7 @@ def export_alto(
         suffix=".xml",
         write_page=partial(_export_page, on_invalid_box=on_invalid_box, words=words),
         outcomes=("exported", "dropped_documents", "skipped", "failed"),
+        resume=resume,
     )
 
 

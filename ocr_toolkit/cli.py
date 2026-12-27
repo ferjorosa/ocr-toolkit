@@ -59,17 +59,26 @@ def ocr_main(argv: list[str] | None = None) -> int:
     return _run_ocr(args, parser)
 
 
-def alto_main(argv: list[str] | None = None) -> int:
-    """Export saved OCR results from the command line."""
-    parser = argparse.ArgumentParser(
-        prog="alto", description="Export OCR page JSON as ALTO XML."
-    )
+def _export_parser(prog: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument(
         "--input", type=Path, required=True, help="Page JSON file or directory."
     )
     parser.add_argument(
         "--output", type=Path, help="Output directory. Defaults to the input directory."
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip non-empty outputs without checking for changed inputs or settings.",
+    )
+    parser.add_argument("--verbose", action="store_true")
+    return parser
+
+
+def alto_main(argv: list[str] | None = None) -> int:
+    """Export saved OCR results from the command line."""
+    parser = _export_parser("alto", "Export OCR page JSON as ALTO XML.")
     parser.add_argument(
         "--on-invalid-box",
         choices=INVALID_BOX_POLICIES,
@@ -86,7 +95,6 @@ def alto_main(argv: list[str] | None = None) -> int:
         choices=("cpu", "cuda"),
         help="Kraken inference device with --images (default: cpu).",
     )
-    parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_export(
@@ -99,21 +107,14 @@ def alto_main(argv: list[str] | None = None) -> int:
             on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
             images=args.images,
             device=args.device,
+            resume=args.resume,
         ),
     )
 
 
 def txt_main(argv: list[str] | None = None) -> int:
     """Export plain text from saved OCR results on the command line."""
-    parser = argparse.ArgumentParser(
-        prog="txt", description="Export OCR page JSON as plain text."
-    )
-    parser.add_argument(
-        "--input", type=Path, required=True, help="Page JSON file or directory."
-    )
-    parser.add_argument(
-        "--output", type=Path, help="Output directory. Defaults to the input directory."
-    )
+    parser = _export_parser("txt", "Export OCR page JSON as plain text.")
     parser.add_argument(
         "--exclude-headers-footers",
         action="store_true",
@@ -124,7 +125,6 @@ def txt_main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Join words split by a hyphen and line break.",
     )
-    parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_export(
@@ -136,6 +136,7 @@ def txt_main(argv: list[str] | None = None) -> int:
             args.output,
             exclude_headers_footers=args.exclude_headers_footers,
             dehyphenate=args.dehyphenate,
+            resume=args.resume,
         ),
     )
 
@@ -168,7 +169,7 @@ def _run_export(
     name: str,
     parser: argparse.ArgumentParser,
     verbose: bool,
-    run: Callable[[], dict[str, int]],
+    run: Callable[[], dict[str, int | float]],
 ) -> int:
     try:
         summary = run()

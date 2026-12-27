@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import stat
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
+from time import perf_counter
 from typing import Any, cast
 
 from filelock import FileLock
@@ -41,8 +43,16 @@ def export_pages(
     suffix: str,
     write_page: Callable[[Path, Path], str],
     outcomes: tuple[str, ...],
-) -> dict[str, int]:
-    """Run a page exporter over an input file or tree and count the outcomes."""
+    resume: bool = False,
+) -> dict[str, int | float]:
+    """
+    Run a page exporter over an input file or tree and count the outcomes.
+
+    With resume enabled, trust existing non-empty outputs without reading the
+    inputs or comparing settings. Count these pages separately from skipped OCR.
+    Throughput counts newly exported pages over the full batch duration.
+    """
+    started = perf_counter()
     input_path = input_path.resolve()
     if input_path.is_dir():
         root = input_path
@@ -55,18 +65,35 @@ def export_pages(
 
     output_dir = Path(output_dir or root).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    summary = dict.fromkeys(outcomes, 0)
+    summary = dict.fromkeys((*outcomes, "resumed"), 0)
     with FileLock(output_dir / ".ocr-toolkit.lock", timeout=0):
         for path in pages:
             relative = path.relative_to(root)
             destination = output_dir / relative.with_suffix(suffix)
             try:
-                status = write_page(path, destination)
+                if resume and _has_output(destination):
+                    status = "resumed"
+                else:
+                    status = write_page(path, destination)
             except (OSError, ValueError) as error:
                 logger.error("%s: %s", relative, error)
                 status = "failed"
             summary[status] += 1
-    return summary
+    elapsed = perf_counter() - started
+    return {
+        **summary,
+        "elapsed_seconds": elapsed,
+        "pages_per_second": summary["exported"] / elapsed if elapsed > 0 else 0.0,
+    }
+
+
+def _has_output(path: Path) -> bool:
+    """Check for a non-empty regular file with one filesystem lookup."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
 
 def _is_page_json(name: str) -> bool:
