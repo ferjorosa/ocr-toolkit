@@ -10,7 +10,7 @@ OCR for document images via vLLM, with structured JSON, ALTO XML v3.0, and plain
 
 ## Quick start
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Requires Python 3.12–3.14 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
 git clone https://github.com/ferjorosa/ocr-toolkit.git
@@ -131,7 +131,23 @@ uv run alto --input ./output --output ./alto --on-invalid-box drop-box
 - `--on-invalid-box drop-document` (default): skips a page's XML if any box is malformed, has zero area, or extends past the image bounds.
 - `--on-invalid-box drop-box`: drops only the invalid boxes (and their text) and exports the rest of the page.
 
-Produces block-level ALTO v3.0 XML, maps model-specific layout categories (e.g., `Picture` → `Illustration`, `Table` → `ComposedBlock` with preserved text), and records the model identifier in `<processingSoftware>`.
+By default, the exporter produces block-level ALTO v3.0 XML, maps model-specific layout categories (e.g., `Picture` → `Illustration`, `Table` → `ComposedBlock` with preserved text), and records the model identifier in `<processingSoftware>`.
+
+#### Word boxes with Kraken
+
+Pass `--images` to align the saved transcription against the original scans. Install the optional dependencies with `uv sync --locked --extra kraken`. The first run downloads the recognizer. See [model caching](#optional-kraken-recognition) for offline use.
+
+```sh
+# One JSON file and its scan on CPU
+uv run --extra kraken alto --input ./output/page.jpg.json --images ./images/page.jpg --output ./alto
+
+# Matching directory trees on the first visible NVIDIA GPU
+uv run --extra kraken alto --input ./output --images ./images --output ./alto --device cuda
+```
+
+For a directory, `volume/page.jpg.json` pairs with `volume/page.jpg` under the image root. When a manifest supplies a source filename, the exporter uses its basename in the matching subdirectory. A plain `page.json` needs a unique supported scan with the same stem. Missing, ambiguous, unreadable or differently sized scans count as failed pages. Existing XML is left untouched for those pages.
+
+The exporter applies `--on-invalid-box` first, then processes each retained text block independently with no padding or overlap deduplication. Kraken detects and reads lines to determine where the original words belong. It then aligns the original text to those lines. The output keeps one `String` per source word in order, including repeated words. A word without a usable box gets the paragraph coordinates and `TAGREFS="paragraph-fallback"`. A word box is an estimate, even when the transcription is correct.
 
 ### Plain text (`txt`)
 
@@ -185,7 +201,7 @@ asyncio.run(main())
 
 ### Word-level ALTO with paragraph fallback
 
-Pass existing word coordinates to `to_alto_xml` through the Python API. The CLI continues to export paragraph geometry. The exporter reads every word from the original OCR text, so an alignment supplies only positions and boxes.
+Pass existing word coordinates to `to_alto_xml` through the Python API. The exporter reads every word from the original OCR text, so an alignment supplies only positions and boxes.
 
 ```python
 from ocr_toolkit import ParseResult
@@ -218,6 +234,33 @@ Word-level export produces exactly one `String` per whitespace-delimited word, e
 - Boxes use `(left, top, right, bottom)` in original page pixels. Missing, invalid or out-of-block boxes use paragraph geometry. The existing invalid-block policy runs first.
 - Word-level export normalizes whitespace to one `SP` between words. The source JSON remains unchanged.
 - Omit `alignment` for the original paragraph-only output. Pass `{}` to give every word paragraph coordinates.
+
+### Optional Kraken recognition
+
+For saved pages, `export_alto(Path("output"), Path("alto"), images=Path("images"), device="cuda")` runs the same batch export as the CLI. For in-memory pages, reuse one aligner per worker across images. The default device is CPU. CUDA requires a compatible PyTorch installation and driver.
+
+```python
+from pathlib import Path
+
+from PIL import Image
+
+from ocr_toolkit import ParseResult
+from ocr_toolkit.alignment import KrakenAligner
+from ocr_toolkit.exporters import to_alto_xml
+from ocr_toolkit.geometry import filter_blocks
+
+aligner = KrakenAligner(device="cuda")
+result = ParseResult.from_json(Path("page.jpg.json").read_text(encoding="utf-8"))
+blocks = filter_blocks(result, on_invalid_box="drop-document")
+if blocks is not None:
+    with Image.open("page.jpg") as image:
+        alignment = aligner.align_page(image, blocks)
+    xml = to_alto_xml(result, source_image_filename="page.jpg", alignment=alignment)
+```
+
+Kraken bundles the BLLA line segmenter. On first use, the aligner downloads a pinned revision of [PP-OCRv6 Medium](https://huggingface.co/small-models-for-glam/kraken-ppocrv6-medium) and verifies its SHA-256 checksum. It uses the Hugging Face cache by default. Pass `cache_dir=Path("models")` to choose another location. Once cached, set `HF_HUB_OFFLINE=1` to run offline.
+
+`align_block(crop, text, page_height=...)` returns word boxes relative to a single crop. The original page height keeps line detection at the page's scale. Use `recognize(image)` for the raw Kraken readings in line order.
 
 ### Programmatic batches
 

@@ -1,0 +1,179 @@
+"""Exercise image pairing and word-level batch export without model downloads."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+from xml.etree import ElementTree as ET
+
+import pytest
+from PIL import Image
+
+from ocr_toolkit import ParseResult
+from ocr_toolkit.cli import alto_main
+from ocr_toolkit.exporters import alto, export_alto
+from ocr_toolkit.pipeline.writer import finish_page, page_paths
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    factory = Mock()
+    factory.return_value.align_page.return_value = {2: {1: (14, 8, 24, 13)}}
+    monkeypatch.setattr(alto, "KrakenAligner", factory)
+    return factory
+
+
+@pytest.fixture
+def result():
+    return ParseResult(
+        cells=[
+            {"category": "Text", "bbox": [-1, 0, 10, 4], "text": "invalid"},
+            {"category": "Text", "bbox": [10, 5, 70, 30], "text": "El año 1654"},
+        ],
+        page_width=80,
+        page_height=40,
+        raw_response="",
+        filtered=False,
+        finish_reason="stop",
+        model_id="dots.mocr",
+    )
+
+
+def scan(path: Path, size=(80, 40)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with Image.new("L", size) as im:
+        im.save(path)
+
+
+def test_cli_mirrors_tree_loads_once_and_preserves_every_word(
+    tmp_path, result, backend, capsys
+):
+    pages, images, out = tmp_path / "ocr", tmp_path / "scans", tmp_path / "alto"
+    for volume in ("one", "two"):
+        scan(images / volume / "p.JPG")
+        paths = page_paths(pages, Path(volume, "p.JPG"))
+        finish_page(*paths, result, {"schema_version": 1, "status": "ok"})
+    args = [
+        "--input",
+        str(pages),
+        "--images",
+        str(images),
+        "--output",
+        str(out),
+        "--device",
+        "cuda",
+        "--on-invalid-box",
+        "drop-box",
+    ]
+    assert alto_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["exported"] == 2
+    backend.assert_called_once_with(device="cuda")
+    calls = backend.return_value.align_page.call_args_list
+    assert len(calls) == 2
+    for call in calls:
+        assert [idx for idx, _ in call.args[1]] == [2]
+    for volume in ("one", "two"):
+        doc = ET.parse(out / volume / "p.JPG.xml")
+        assert doc.findtext(".//{*}fileName") == "p.JPG"
+        words = doc.findall(".//{*}String")
+        assert [w.get("CONTENT") for w in words] == ["El", "año", "1654"]
+        assert [w.get("HPOS") for w in words] == ["10", "14", "10"]
+        assert [w.get("TAGREFS") for w in words] == [
+            "paragraph-fallback",
+            None,
+            "paragraph-fallback",
+        ]
+        assert (pages / volume / "p.JPG.json").read_text() == result.to_json() + "\n"
+
+
+def test_explicit_scan_and_default_cpu(tmp_path, result, backend):
+    page = tmp_path / "page.json"
+    page.write_text(result.to_json())
+    image = tmp_path / "original.tif"
+    scan(image)
+    assert export_alto(page, images=image, on_invalid_box="drop-box")["exported"] == 1
+    backend.assert_called_once_with(device="cpu")
+    doc = ET.parse(tmp_path / "page.xml")
+    assert doc.findtext(".//{*}fileName") == "original.tif"
+
+
+def test_invalid_document_and_skipped_pages_never_need_models(
+    tmp_path, result, backend
+):
+    (tmp_path / "page.json").write_text(result.to_json())
+    (tmp_path / "bad.json").write_text("{}")
+    (tmp_path / "bad.manifest.json").write_text(
+        '{"schema_version":1,"status":"failed"}'
+    )
+    assert export_alto(tmp_path, images=tmp_path) == {
+        "exported": 0,
+        "skipped": 1,
+        "dropped_documents": 1,
+        "failed": 0,
+    }
+    backend.assert_not_called()
+
+
+def test_missing_ambiguous_and_wrong_size_scans_fail_only_their_page(
+    tmp_path, result, backend
+):
+    for name in ("missing.jpg", "ambiguous", "wrong", "good"):
+        (tmp_path / f"{name}.json").write_text(result.to_json())
+    old = tmp_path / "wrong.xml"
+    old.write_text("unchanged")
+    scan(tmp_path / "ambiguous.png")
+    scan(tmp_path / "ambiguous.jpg")
+    scan(tmp_path / "wrong.jpg", (81, 40))
+    scan(tmp_path / "good.png")
+    counts = export_alto(tmp_path, images=tmp_path, on_invalid_box="drop-box")
+    assert counts["failed"] == 3 and counts["exported"] == 1
+    assert old.read_text() == "unchanged"
+    assert (tmp_path / "good.xml").exists()
+    backend.return_value.align_page.assert_called_once()
+
+
+def test_manifest_uses_basename_and_verifies_json_before_alignment(
+    tmp_path, result, backend
+):
+    image = tmp_path / "original.jpg"
+    scan(image)
+    paths = page_paths(tmp_path, Path("renamed.jpg"))
+    finish_page(
+        *paths,
+        result,
+        {"schema_version": 1, "status": "ok", "source": {"path": "../original.jpg"}},
+    )
+    counts = export_alto(tmp_path, images=tmp_path, on_invalid_box="drop-box")
+    assert counts["exported"] == 1
+    paths[0].write_text(result.to_json() + " ")
+    counts = export_alto(tmp_path, images=tmp_path, on_invalid_box="drop-box")
+    assert counts["failed"] == 1
+    backend.assert_called_once()
+
+
+def test_cli_rejects_invalid_combinations(tmp_path, backend):
+    with pytest.raises(SystemExit) as exc:
+        alto_main(["--input", str(tmp_path), "--device", "cuda"])
+    assert exc.value.code == 2
+    scan(tmp_path / "p.jpg")
+    with pytest.raises(ValueError, match="single page"):
+        export_alto(tmp_path, images=tmp_path / "p.jpg")
+    backend.assert_not_called()
+
+
+def test_missing_extra_fails_without_silently_emitting_fallback_xml(
+    tmp_path, result, backend, caplog
+):
+    backend.side_effect = ImportError("install the 'kraken' extra")
+    (tmp_path / "page.json").write_text(result.to_json())
+    scan(tmp_path / "page.png")
+    args = [
+        "--input",
+        str(tmp_path),
+        "--images",
+        str(tmp_path),
+        "--on-invalid-box",
+        "drop-box",
+    ]
+    assert alto_main(args) == 1
+    assert "install the 'kraken' extra" in caplog.text
+    assert not (tmp_path / "page.xml").exists()
