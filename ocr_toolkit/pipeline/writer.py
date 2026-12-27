@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
+from ocr_toolkit.geometry import within_page
 from ocr_toolkit.models.result import ParseResult
 from ocr_toolkit.pipeline.config import ResumeMode
 
@@ -75,10 +76,7 @@ def count_out_of_bounds(result: ParseResult) -> int:
     return sum(
         1
         for block in result.cells or []
-        if block["bbox"][0] < 0
-        or block["bbox"][1] < 0
-        or block["bbox"][2] > result.page_width
-        or block["bbox"][3] > result.page_height
+        if not within_page(block["bbox"], result.page_width, result.page_height)
     )
 
 

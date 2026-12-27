@@ -11,7 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from ocr_toolkit.exporters import InvalidBoxPolicy, export_alto, export_text
+from ocr_toolkit.exporters import export_alto, export_text
+from ocr_toolkit.geometry import INVALID_BOX_POLICIES, InvalidBoxPolicy
 from ocr_toolkit.inference import VLLMClient
 from ocr_toolkit.models.registry import create_parser, get_model, supported_models
 from ocr_toolkit.pipeline import Pipeline, PipelineConfig, RunSummary
@@ -71,7 +72,7 @@ def alto_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--on-invalid-box",
-        choices=("drop-document", "drop-box"),
+        choices=INVALID_BOX_POLICIES,
         default="drop-document",
         help="Drop the page's XML or only the invalid box (default: %(default)s).",
     )
