@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from typing import cast
+from unittest.mock import ANY
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -77,6 +78,8 @@ def test_cli_applies_box_policy_to_saved_json(tmp_path, capsys, policy, page_res
         "dropped_documents": int(policy == "drop-document"),
         "skipped": 0,
         "failed": 0,
+        "elapsed_seconds": ANY,
+        "pages_per_second": 0.0 if policy == "drop-document" else ANY,
     }
     if policy == "drop-document":
         assert not document.exists()
@@ -118,6 +121,8 @@ def test_batch_export_honors_toolkit_manifests(tmp_path, capsys, page_result):
         "dropped_documents": 0,
         "skipped": 1,
         "failed": 1,
+        "elapsed_seconds": ANY,
+        "pages_per_second": ANY,
     }
     xml = output_dir / "volume" / "page.jpg.xml"
     assert set(output_dir.rglob("*.xml")) == {xml}

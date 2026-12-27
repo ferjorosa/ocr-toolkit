@@ -37,8 +37,14 @@ def export_text(
     *,
     exclude_headers_footers: bool = False,
     dehyphenate: bool = False,
-) -> dict[str, int]:
-    """Export saved OCR results to matching TXT files and return outcome counts."""
+    resume: bool = False,
+) -> dict[str, int | float]:
+    """
+    Export TXT files and return outcome counts, elapsed seconds and pages/s.
+
+    Set resume=True to trust non-empty TXT files without checking inputs or
+    formatting settings. These pages count as resumed.
+    """
     return export_pages(
         input_path,
         output_dir,
@@ -49,6 +55,7 @@ def export_text(
             dehyphenate=dehyphenate,
         ),
         outcomes=("exported", "empty_skipped", "skipped", "failed"),
+        resume=resume,
     )
 
 

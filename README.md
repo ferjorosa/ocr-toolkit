@@ -122,6 +122,26 @@ Both exporters operate offline on a single page JSON or a directory tree, preser
 
 Both skip failed or truncated OCR results, verify result SHA-256 hashes when a `.manifest.json` is present, and leave source files and any pre-existing outputs intact if a page is skipped or dropped.
 
+### Resuming an interrupted export
+
+By default, both commands regenerate eligible outputs. To continue an interrupted run, repeat the same command with `--resume`.
+
+```sh
+uv run --extra kraken alto --input ./output --images ./images --output ./alto --device cuda --resume
+uv run txt --input ./output --output ./txt --resume
+```
+
+The exporter trusts each non-empty output file and counts it as `resumed` before reading the page JSON, checking its manifest or loading a scan. Missing and zero-byte outputs are processed normally. The `skipped` counter remains separate. In Python, pass `resume=True` to `export_alto()` or `export_text()` from `ocr_toolkit.exporters`.
+
+**Use a fresh output directory or omit `--resume` after changing inputs or settings.** For example, an existing paragraph-level XML file would be reused even if you added `--images` to request word boxes.
+
+### Export metrics
+
+Both commands print a JSON summary. The Python functions return the same fields.
+
+- `elapsed_seconds` measures the full export batch, including file discovery, resume checks, any Kraken model loading and output writes.
+- `pages_per_second` divides newly exported pages by `elapsed_seconds`. Resumed, skipped, dropped and failed pages contribute no pages to the count. A run that writes no pages reports `0.0`.
+
 ### ALTO XML v3.0 (`alto`)
 
 ```sh
