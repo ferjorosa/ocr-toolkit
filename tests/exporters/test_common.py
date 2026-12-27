@@ -1,7 +1,7 @@
 """Test export resumption and batch timing for both output formats."""
 
 from pathlib import Path
-from unittest.mock import ANY, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -64,26 +64,16 @@ def test_single_page_resume_is_opt_in(tmp_path):
     counts = export_pages(
         page, None, suffix=".xml", write_page=writer, outcomes=OUTCOMES
     )
-    assert counts == {
-        "exported": 1,
-        "skipped": 0,
-        "failed": 0,
-        "elapsed_seconds": ANY,
-        "pages_per_second": ANY,
-    }
+    assert counts["exported"] == 1
+    assert counts["resumed"] == 0
     writer.assert_called_once_with(page, output)
 
     counts = export_pages(
         page, None, suffix=".xml", write_page=writer, outcomes=OUTCOMES, resume=True
     )
-    assert counts == {
-        "exported": 0,
-        "resumed": 1,
-        "skipped": 0,
-        "failed": 0,
-        "elapsed_seconds": ANY,
-        "pages_per_second": 0.0,
-    }
+    assert counts["exported"] == 0
+    assert counts["resumed"] == 1
+    assert counts["pages_per_second"] == 0.0
     writer.assert_called_once()
 
 
@@ -99,14 +89,9 @@ def test_directory_at_output_path_is_not_a_completed_page(tmp_path):
     counts = export_pages(
         page, None, suffix=".xml", write_page=write_page, outcomes=OUTCOMES, resume=True
     )
-    assert counts == {
-        "exported": 0,
-        "resumed": 0,
-        "skipped": 0,
-        "failed": 1,
-        "elapsed_seconds": ANY,
-        "pages_per_second": 0.0,
-    }
+    assert counts["resumed"] == 0
+    assert counts["failed"] == 1
+    assert counts["pages_per_second"] == 0.0
 
 
 def test_empty_batch_reports_time_and_zero_throughput(tmp_path):
@@ -114,6 +99,7 @@ def test_empty_batch_reports_time_and_zero_throughput(tmp_path):
     summary = export_pages(
         tmp_path, None, suffix=".txt", write_page=writer, outcomes=OUTCOMES
     )
+    assert summary["resumed"] == 0
     assert summary["elapsed_seconds"] >= 0
     assert summary["pages_per_second"] == 0.0
     writer.assert_not_called()

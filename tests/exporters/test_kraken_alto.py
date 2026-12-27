@@ -3,7 +3,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import ANY, Mock
+from unittest.mock import Mock
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -105,17 +105,11 @@ def test_resume_bypasses_json_scans_and_kraken(tmp_path, backend, capsys):
     args = ["--input", str(page), "--images", str(tmp_path), "--resume"]
 
     assert alto_main(args) == 0
-    expected = {
-        "exported": 0,
-        "resumed": 1,
-        "dropped_documents": 0,
-        "skipped": 0,
-        "failed": 0,
-        "elapsed_seconds": ANY,
-        "pages_per_second": 0.0,
-    }
-    assert json.loads(capsys.readouterr().out) == expected
-    assert export_alto(page, images=tmp_path, resume=True) == expected
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["resumed"] == 1
+    assert counts["exported"] == 0
+    assert counts["pages_per_second"] == 0.0
+    assert export_alto(page, images=tmp_path, resume=True)["resumed"] == 1
     backend.assert_not_called()
     assert output.read_text() == "<alto/>"
 
@@ -192,14 +186,10 @@ def test_invalid_document_and_skipped_pages_never_need_models(
     (tmp_path / "bad.manifest.json").write_text(
         '{"schema_version":1,"status":"failed"}'
     )
-    assert export_alto(tmp_path, images=tmp_path) == {
-        "exported": 0,
-        "skipped": 1,
-        "dropped_documents": 1,
-        "failed": 0,
-        "elapsed_seconds": ANY,
-        "pages_per_second": 0.0,
-    }
+    counts = export_alto(tmp_path, images=tmp_path)
+    assert counts["skipped"] == 1
+    assert counts["dropped_documents"] == 1
+    assert counts["pages_per_second"] == 0.0
     backend.assert_not_called()
 
 

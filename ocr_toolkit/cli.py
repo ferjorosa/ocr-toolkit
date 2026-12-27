@@ -72,6 +72,7 @@ def _export_parser(prog: str, description: str) -> argparse.ArgumentParser:
         action="store_true",
         help="Skip non-empty outputs without checking for changed inputs or settings.",
     )
+    parser.add_argument("--verbose", action="store_true")
     return parser
 
 
@@ -94,7 +95,6 @@ def alto_main(argv: list[str] | None = None) -> int:
         choices=("cpu", "cuda"),
         help="Kraken inference device with --images (default: cpu).",
     )
-    parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_export(
@@ -125,7 +125,6 @@ def txt_main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Join words split by a hyphen and line break.",
     )
-    parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_export(

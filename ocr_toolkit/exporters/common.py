@@ -65,9 +65,7 @@ def export_pages(
 
     output_dir = Path(output_dir or root).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    summary = dict.fromkeys(outcomes, 0)
-    if resume:
-        summary["resumed"] = 0
+    summary = dict.fromkeys((*outcomes, "resumed"), 0)
     with FileLock(output_dir / ".ocr-toolkit.lock", timeout=0):
         for path in pages:
             relative = path.relative_to(root)

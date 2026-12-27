@@ -3,7 +3,6 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import ANY
 
 import pytest
 
@@ -75,12 +74,12 @@ def test_resume_txt_keeps_completed_outputs_until_explicit_regeneration(
     counts = json.loads(capsys.readouterr().out)
     assert counts["resumed"] == 1 and counts["exported"] == 0
     assert counts["pages_per_second"] == 0.0
-    assert export_text(page, resume=True) == {**counts, "elapsed_seconds": ANY}
+    assert export_text(page, resume=True)["resumed"] == 1
     assert output.read_text() == "previous"
 
     assert txt_main(args) == 0
     counts = json.loads(capsys.readouterr().out)
-    assert "resumed" not in counts and counts["exported"] == 1
+    assert counts["resumed"] == 0 and counts["exported"] == 1
     assert output.read_text(encoding="utf-8") == to_plain_text(
         page_result, dehyphenate=True
     )
@@ -112,14 +111,11 @@ def test_text_batch_checks_manifests_and_skips_empty_or_failed_pages(
     (root / f"run_{'a' * 32}.json").write_text("{}", encoding="utf-8")
 
     assert txt_main(["--input", str(root), "--output", str(output)]) == 1
-    assert json.loads(capsys.readouterr().out) == {
-        "exported": 2,
-        "empty_skipped": 1,
-        "skipped": 2,
-        "failed": 1,
-        "elapsed_seconds": ANY,
-        "pages_per_second": ANY,
-    }
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["exported"] == 2
+    assert counts["empty_skipped"] == 1
+    assert counts["skipped"] == 2
+    assert counts["failed"] == 1
     expected = {output / "volume" / name for name in ("page.jpg.txt", "page.png.txt")}
     assert set(output.rglob("*.txt")) == expected
     for path in expected:

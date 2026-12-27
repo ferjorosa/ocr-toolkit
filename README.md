@@ -133,12 +133,13 @@ uv run txt --input ./output --output ./txt --resume
 
 The exporter trusts each non-empty output file and counts it as `resumed` before reading the page JSON, checking its manifest or loading a scan. Missing and zero-byte outputs are processed normally. The `skipped` counter remains separate. In Python, pass `resume=True` to `export_alto()` or `export_text()` from `ocr_toolkit.exporters`.
 
-**Use a fresh output directory or omit `--resume` after changing inputs or settings.** For example, an existing paragraph-level XML file would be reused even if you added `--images` to request word boxes.
+**Use a fresh output directory after changing inputs or settings.** For example, adding `--images` with `--resume` would reuse existing paragraph-level XML files. Even without `--resume`, a page that is now skipped or dropped keeps its old output, which a later run could mistake for a completed export.
 
 ### Export metrics
 
 Both commands print a JSON summary. The Python functions return the same fields.
 
+- `resumed` counts existing outputs reused during this run. It is zero when `--resume` is off.
 - `elapsed_seconds` measures the full export batch, including file discovery, resume checks, any Kraken model loading and output writes.
 - `pages_per_second` divides newly exported pages by `elapsed_seconds`. Resumed, skipped, dropped and failed pages contribute no pages to the count. A run that writes no pages reports `0.0`.
 
