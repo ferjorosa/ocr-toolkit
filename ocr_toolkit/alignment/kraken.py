@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import unicodedata
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from PIL import Image
+
+from ocr_toolkit.alignment.result import BlockAlignment, PageAlignment
+from ocr_toolkit.models.result import LayoutBlock
 
 _REPO = "small-models-for-glam/kraken-ppocrv6-medium"
 _REVISION = "f7fd70f3fd22b615f41bada4674ac2462f938339"
@@ -59,6 +64,9 @@ class KrakenAligner:
         self._recognition_config = configs.RecognitionInferenceConfig(
             accelerator=device, device=devices, num_line_workers=0, batch_size=8
         )
+        self._force_config = configs.RecognitionInferenceConfig(
+            accelerator=device, device=devices, num_line_workers=0, batch_size=1
+        )
 
         path = Path(
             hub.hf_hub_download(
@@ -74,11 +82,97 @@ class KrakenAligner:
                 raise ValueError(f"Kraken recognizer checksum mismatch at {path}")
         self._segmenter = tasks.SegmentationTaskModel.load_model()
         self._recognizer = tasks.RecognitionTaskModel.load_model(path)
+        net = self._recognizer.net
+        self._forced = tasks.ForcedAlignmentTaskModel([net])
+        if device == "cuda":
+            # Kraken 7.3 yields inside Fabric's CUDA context, but forced alignment
+            # moves emissions to CPU. Allocate its labels and trellis there too.
+            predict = net.predict
+
+            def cpu_records(*args, **kwargs):
+                for record in predict(*args, **kwargs):
+                    with torch.device("cpu"):
+                        yield record
+
+            net.predict = cpu_records
 
     def recognize(self, image: Image.Image) -> list[str]:
         """Return raw Kraken readings in detected line order, borrowing the image."""
         segmentation = self._segmenter.predict(image, self._segmentation_config)
+        return self._read_lines(image, segmentation)
+
+    def _read_lines(self, image: Image.Image, segmentation: Any) -> list[str]:
         records = self._recognizer.predict(
             image, segmentation, self._recognition_config
         )
         return [record.prediction for record in records]
+
+    def _segment_crop(self, image: Image.Image, page_height: int) -> Any | None:
+        # BLLA normally scales a whole page to a fixed height. Keep the same
+        # character scale in a crop instead of enlarging it to a full page.
+        model = self._segmenter.seg_models[0]
+        original = model.input
+        batch, channels, height, width = original
+        target = max(64, round(height * image.height / page_height))
+        # Kraken truncates the scaled width to an integer. A narrow sliver
+        # can become zero pixels wide even though its page box was valid.
+        if image.width * target < image.height or image.height < 2:
+            return None
+        model.input = (batch, channels, target, width)
+        try:
+            return self._segmenter.predict(image, self._segmentation_config)
+        finally:
+            model.input = original
+
+    def align_block(
+        self, image: Image.Image, text: str, *, page_height: int
+    ) -> BlockAlignment:
+        """Locate original words in one unpadded paragraph, in crop pixels."""
+        from ocr_toolkit.alignment.matching import assign_lines, word_boxes
+
+        words = text.split()
+        if not words:
+            return {}
+        if page_height <= 0 or page_height < image.height:
+            raise ValueError("Page height must be positive and cover the crop")
+        segmentation = self._segment_crop(image, page_height)
+        if segmentation is None or not segmentation.lines:
+            return {}
+        readings = self._read_lines(image, segmentation)
+        assignments = assign_lines(words, readings)
+        lines, positions = [], []
+        for line, indices in zip(segmentation.lines, assignments, strict=True):
+            if indices:
+                target = " ".join(words[i] for i in indices)
+                lines.append(replace(line, text=unicodedata.normalize("NFD", target)))
+                positions.append(indices)
+        if not lines:
+            return {}
+
+        aligned = self._forced.predict(
+            image, replace(segmentation, lines=lines), self._force_config
+        )
+        boxes = {}
+        for indices, record in zip(positions, aligned.lines, strict=True):
+            boxes.update(word_boxes(words, indices, record))
+        return boxes
+
+    def align_page(
+        self, image: Image.Image, blocks: list[tuple[int, LayoutBlock]]
+    ) -> PageAlignment:
+        """Align prefiltered blocks independently, returning original page pixels."""
+        page = {}
+        for index, block in blocks:
+            text = block.get("text", "")
+            if block["category"] == "Picture" or not text.strip():
+                continue
+            left, top, right, bottom = map(round, block["bbox"])
+            if left >= right or top >= bottom:
+                continue
+            with image.crop((left, top, right, bottom)) as crop:
+                boxes = self.align_block(crop, text, page_height=image.height)
+            page[index] = {
+                i: (x0 + left, y0 + top, x1 + left, y1 + top)
+                for i, (x0, y0, x1, y1) in boxes.items()
+            }
+        return page

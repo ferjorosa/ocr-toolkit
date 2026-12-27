@@ -5,15 +5,23 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Sequence
-from functools import partial
+from functools import cached_property, partial
 from importlib.metadata import version
 from pathlib import Path
+from typing import Literal
 from xml.etree import ElementTree as ET
 
-from ocr_toolkit.alignment import BlockAlignment, PageAlignment, aligned_words
+from ocr_toolkit.alignment import (
+    BlockAlignment,
+    KrakenAligner,
+    PageAlignment,
+    aligned_words,
+)
 from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.geometry import InvalidBoxPolicy, filter_blocks, validate_box_policy
 from ocr_toolkit.models.result import LayoutBlock, ParseResult
+from ocr_toolkit.pipeline.discover import IMAGE_EXTENSIONS
+from ocr_toolkit.pipeline.render import render_image
 from ocr_toolkit.pipeline.writer import atomic_write
 
 logger = logging.getLogger(__name__)
@@ -120,16 +128,64 @@ def export_alto(
     output_dir: Path | None = None,
     *,
     on_invalid_box: InvalidBoxPolicy = "drop-document",
+    images: Path | None = None,
+    device: Literal["cpu", "cuda"] | None = None,
 ) -> dict[str, int]:
-    """Export a saved page or a directory of saved pages, returning outcome counts."""
+    """Export saved pages, optionally locating words on the matching scans."""
     validate_box_policy(on_invalid_box)
+    if device is not None and images is None:
+        raise ValueError("--device requires --images")
+    words = _WordExport(input_path, images, device or "cpu") if images else None
     return export_pages(
         input_path,
         output_dir,
         suffix=".xml",
-        write_page=partial(_export_page, on_invalid_box=on_invalid_box),
+        write_page=partial(_export_page, on_invalid_box=on_invalid_box, words=words),
         outcomes=("exported", "dropped_documents", "skipped", "failed"),
     )
+
+
+class _WordExport:
+    """Pair JSON paths with scans and share one aligner across eligible pages."""
+
+    def __init__(
+        self, input_path: Path, images: Path, device: Literal["cpu", "cuda"]
+    ) -> None:
+        single = input_path.is_file()
+        self.root = input_path.resolve().parent if single else input_path.resolve()
+        self.images = images
+        self.single_image = images.is_file()
+        if self.single_image and not single:
+            raise ValueError("A single image requires a single page JSON file")
+        if not self.single_image and not images.is_dir():
+            raise ValueError(f"Image path does not exist: {images}")
+        self.device = device
+
+    @cached_property
+    def aligner(self) -> KrakenAligner:
+        """Delay loading until a scan has passed the page checks."""
+        try:
+            return KrakenAligner(device=self.device)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"Could not initialize Kraken: {error}") from error
+
+    def scan(self, path: Path, source_name: str) -> Path:
+        """Mirror the JSON tree, using only the source basename from a manifest."""
+        if self.single_image:
+            return self.images
+        folder = self.images / path.parent.relative_to(self.root)
+        if Path(source_name).suffix.lower() in IMAGE_EXTENSIONS:
+            return folder / source_name
+        matches = [
+            p
+            for p in folder.iterdir()
+            if p.stem == source_name and p.suffix.lower() in IMAGE_EXTENSIONS
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected one matching scan for {path.name}, found {len(matches)}"
+            )
+        return matches[0]
 
 
 def _geometry(bbox: Sequence[float]) -> dict[str, str]:
@@ -177,7 +233,10 @@ def _add_text(
 
 
 def _export_page(
-    path: Path, destination: Path, on_invalid_box: InvalidBoxPolicy
+    path: Path,
+    destination: Path,
+    on_invalid_box: InvalidBoxPolicy,
+    words: _WordExport | None,
 ) -> str:
     """Apply the selected policy and atomically write one eligible page."""
     page = load_page(path)
@@ -190,7 +249,19 @@ def _export_page(
     if blocks is None:
         logger.warning("%s: dropped ALTO document with invalid bounding boxes", path)
         return "dropped_documents"
-    xml = _serialize(page.result, page.source_name, blocks)
+    source_name = page.source_name
+    alignment = None
+    if words is not None:
+        scan = words.scan(path, source_name)
+        source_name = scan.name
+        with render_image(scan) as image:
+            expected = (page.result.page_width, page.result.page_height)
+            if image.size != expected:
+                raise ValueError(
+                    f"Image size {image.size} does not match OCR size {expected}"
+                )
+            alignment = words.aligner.align_page(image, blocks)
+    xml = _serialize(page.result, source_name, blocks, alignment)
     if page.malformed_boxes:
         logger.warning(
             "%s: dropped %d malformed bounding box(es)", path, page.malformed_boxes

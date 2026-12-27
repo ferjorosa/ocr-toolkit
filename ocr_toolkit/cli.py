@@ -76,6 +76,16 @@ def alto_main(argv: list[str] | None = None) -> int:
         default="drop-document",
         help="Drop the page's XML or only the invalid box (default: %(default)s).",
     )
+    parser.add_argument(
+        "--images",
+        type=Path,
+        help="Enable Kraken word boxes using a matching image tree or one scan.",
+    )
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "cuda"),
+        help="Kraken inference device with --images (default: cpu).",
+    )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
@@ -87,6 +97,8 @@ def alto_main(argv: list[str] | None = None) -> int:
             args.input,
             args.output,
             on_invalid_box=cast(InvalidBoxPolicy, args.on_invalid_box),
+            images=args.images,
+            device=args.device,
         ),
     )
 
@@ -165,7 +177,7 @@ def _run_export(
     except KeyboardInterrupt:
         logger.warning("%s export interrupted", name)
         return 130
-    except OSError as error:
+    except (OSError, ImportError, RuntimeError) as error:
         logger.error("%s export stopped: %s", name, error, exc_info=verbose)
         return 1
     print(json.dumps(summary))

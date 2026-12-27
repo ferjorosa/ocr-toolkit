@@ -1,6 +1,7 @@
 """Exercise the optional backend without downloading models or requiring a GPU."""
 
 import hashlib
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Literal, cast
 from unittest.mock import Mock
@@ -9,6 +10,7 @@ import pytest
 from PIL import Image
 
 from ocr_toolkit.alignment import KrakenAligner, kraken
+from ocr_toolkit.models.result import LayoutBlock
 
 
 @pytest.fixture
@@ -56,6 +58,7 @@ def test_load_once_and_reuse_across_images(backend, device, devices):
     )
     tasks.SegmentationTaskModel.load_model.assert_called_once_with()
     tasks.RecognitionTaskModel.load_model.assert_called_once_with(weights)
+    tasks.ForcedAlignmentTaskModel.assert_called_once_with([recognizer.net])
     assert segmenter.predict.call_count == recognizer.predict.call_count == 2
     assert recognizer.predict.call_args.args[1] is segmenter.predict.return_value
     for model in (segmenter, recognizer):
@@ -101,3 +104,105 @@ def test_unrelated_dependency_error_is_preserved(monkeypatch):
     with pytest.raises(ModuleNotFoundError) as error:
         KrakenAligner()
     assert error.value is missing
+
+
+@dataclass
+class Line:
+    """Minimal immutable-by-convention input baseline."""
+
+    text: str | None = None
+
+
+@dataclass
+class Segmentation:
+    """Detections before or after assigning the source words."""
+
+    lines: list[Line]
+
+
+@dataclass
+class Record:
+    """Use the slice offsets as coordinates to test character-to-word mapping."""
+
+    prediction: str
+
+    def __getitem__(self, span):
+        """Return text, polygon and confidence as Kraken does."""
+        return self.prediction[span], [(span.start, 1), (span.stop, 9)], 1.0
+
+
+def test_align_block_forces_original_words_and_retains_positions(backend):
+    _, _, tasks, _ = backend
+    aligner = KrakenAligner()
+    segmenter = tasks.SegmentationTaskModel.load_model.return_value
+    net = SimpleNamespace(input=(1, 1, 1800, 0))
+    segmenter.seg_models = [net]
+    original = Segmentation([Line(), Line(), Line()])
+
+    def segment(image, config):
+        assert net.input == (1, 1, 180, 0)
+        return original
+
+    segmenter.predict.side_effect = segment
+    recognizer = tasks.RecognitionTaskModel.load_model.return_value
+    recognizer.predict.return_value = [Record("cafe mal"), Record(""), Record("mal")]
+    force = tasks.ForcedAlignmentTaskModel.return_value
+    force.predict.return_value = SimpleNamespace(lines=[Record(""), Record("mar")])
+    with Image.new("RGB", (200, 80)) as crop:
+        boxes = aligner.align_block(crop, "Café mar  mar", page_height=800)
+        assert crop.getpixel((0, 0)) == (0, 0, 0)
+    assert boxes == {2: (0, 1, 3, 9)}
+    assert net.input == (1, 1, 1800, 0)
+    assert all(line.text is None for line in original.lines)
+    forced = force.predict.call_args.args[1]
+    assert [line.text for line in forced.lines] == ["Cafe\u0301 mar", "mar"]
+
+
+def test_empty_crop_predictions_skip_forced_alignment(backend):
+    _, _, tasks, _ = backend
+    aligner = KrakenAligner()
+    segmenter = tasks.SegmentationTaskModel.load_model.return_value
+    segmenter.seg_models = [SimpleNamespace(input=(1, 1, 1800, 0))]
+    segmenter.predict.return_value = Segmentation([])
+    with Image.new("RGB", (100, 50)) as crop:
+        assert aligner.align_block(crop, " ", page_height=100) == {}
+        segmenter.predict.assert_not_called()
+        assert aligner.align_block(crop, "word", page_height=100) == {}
+    tasks.ForcedAlignmentTaskModel.return_value.predict.assert_not_called()
+
+
+def test_narrow_crop_that_would_resize_to_zero_uses_fallback(backend):
+    _, _, tasks, _ = backend
+    aligner = KrakenAligner()
+    segmenter = tasks.SegmentationTaskModel.load_model.return_value
+    segmenter.seg_models = [SimpleNamespace(input=(1, 1, 1800, 0))]
+    with Image.new("RGB", (1, 70)) as crop:
+        assert aligner.align_block(crop, "note", page_height=2000) == {}
+        with pytest.raises(ValueError, match="Page height"):
+            aligner.align_block(crop, "note", page_height=0)
+    segmenter.predict.assert_not_called()
+
+
+def test_page_uses_independent_tight_crops_and_original_ids(backend, monkeypatch):
+    aligner = KrakenAligner()
+    seen = []
+
+    def align(crop, text, *, page_height):
+        seen.append((crop.size, crop.getpixel((0, 0)), text, page_height))
+        return {0: (1, 2, 4, 5)}
+
+    monkeypatch.setattr(aligner, "align_block", align)
+    with Image.new("L", (100, 80)) as page:
+        page.putpixel((7, 9), 15)
+        blocks: list[tuple[int, LayoutBlock]] = [
+            (2, {"category": "Text", "bbox": [7, 9, 25, 30], "text": "a"}),
+            (3, {"category": "Picture", "bbox": [1, 1, 9, 9], "text": "ignored"}),
+            (4, {"category": "Text", "bbox": [1, 1, 9, 9], "text": "  "}),
+            (6, {"category": "Text", "bbox": [0, 0, 100, 80], "text": "a"}),
+        ]
+        assert aligner.align_page(page, blocks) == {
+            2: {0: (8, 11, 11, 14)},
+            6: {0: (1, 2, 4, 5)},
+        }
+        assert page.getpixel((7, 9)) == 15
+    assert seen == [((18, 21), 15, "a", 80), ((100, 80), 0, "a", 80)]
