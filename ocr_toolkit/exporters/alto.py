@@ -7,14 +7,12 @@ import re
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
-from typing import Literal
 from xml.etree import ElementTree as ET
 
 from ocr_toolkit.exporters.common import export_pages, load_page
-from ocr_toolkit.models.result import ParseResult
+from ocr_toolkit.geometry import InvalidBoxPolicy, filter_blocks, validate_box_policy
+from ocr_toolkit.models.result import LayoutBlock, ParseResult
 from ocr_toolkit.pipeline.writer import atomic_write
-
-InvalidBoxPolicy = Literal["drop-document", "drop-box"]
 
 logger = logging.getLogger(__name__)
 _ALTO_NS = "http://www.loc.gov/standards/alto/ns-v3#"
@@ -35,9 +33,18 @@ def to_alto_xml(
     Boxes must have positive area and fit within the original image, including
     its edges. The drop-box policy omits invalid blocks and their text.
     """
-    if on_invalid_box not in ("drop-document", "drop-box"):
-        raise ValueError(f"Unknown invalid box policy: {on_invalid_box!r}")
+    blocks = filter_blocks(result, on_invalid_box=on_invalid_box)
+    if blocks is None:
+        return None
+    return _serialize(result, source_image_filename, blocks)
 
+
+def _serialize(
+    result: ParseResult,
+    source_image_filename: str,
+    blocks: list[tuple[int, LayoutBlock]],
+) -> str:
+    """Write the selected blocks in result order with stable IDs."""
     alto = ET.Element(
         "alto",
         {
@@ -73,14 +80,8 @@ def to_alto_xml(
         page, "PrintSpace", {"HPOS": "0", "VPOS": "0", **page_size}
     )
     block_types = _DOTS_MOCR_BLOCK_TYPES if model == "dots.mocr" else {}
-    dropped = 0
-    for index, cell in enumerate(result.cells or [], start=1):
+    for index, cell in blocks:
         x0, y0, x1, y1 = cell["bbox"]
-        if not (0 <= x0 < x1 <= page_width and 0 <= y0 < y1 <= page_height):
-            if on_invalid_box == "drop-document":
-                return None
-            dropped += 1
-            continue
         geometry = {
             "HPOS": str(x0),
             "VPOS": str(y0),
@@ -94,6 +95,7 @@ def to_alto_xml(
         if text and block_type != "Illustration":
             _add_text(block, block_type, block_id, geometry, text)
 
+    dropped = len(result.cells or []) - len(blocks)
     if dropped:
         logger.warning(
             "%s: dropped %d invalid bounding box(es)", source_image_filename, dropped
@@ -109,8 +111,7 @@ def export_alto(
     on_invalid_box: InvalidBoxPolicy = "drop-document",
 ) -> dict[str, int]:
     """Export a saved page or a directory of saved pages, returning outcome counts."""
-    if on_invalid_box not in ("drop-document", "drop-box"):
-        raise ValueError(f"Unknown invalid box policy: {on_invalid_box!r}")
+    validate_box_policy(on_invalid_box)
     return export_pages(
         input_path,
         output_dir,
@@ -142,16 +143,13 @@ def _export_page(
     if page is None:
         return "skipped"
 
-    xml = None
-    if not page.malformed_boxes or on_invalid_box == "drop-box":
-        xml = to_alto_xml(
-            page.result,
-            source_image_filename=page.source_name,
-            on_invalid_box=on_invalid_box,
-        )
-    if xml is None:
+    blocks = filter_blocks(
+        page.result, on_invalid_box=on_invalid_box, malformed_boxes=page.malformed_boxes
+    )
+    if blocks is None:
         logger.warning("%s: dropped ALTO document with invalid bounding boxes", path)
         return "dropped_documents"
+    xml = _serialize(page.result, page.source_name, blocks)
     if page.malformed_boxes:
         logger.warning(
             "%s: dropped %d malformed bounding box(es)", path, page.malformed_boxes

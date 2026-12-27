@@ -2,13 +2,14 @@
 
 import json
 from pathlib import Path
+from typing import cast
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from ocr_toolkit import ParseResult
 from ocr_toolkit.cli import alto_main
-from ocr_toolkit.exporters import to_alto_xml
+from ocr_toolkit.exporters import InvalidBoxPolicy, export_alto, to_alto_xml
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
 
 NS = {"a": "http://www.loc.gov/standards/alto/ns-v3#"}
@@ -121,3 +122,45 @@ def test_batch_export_honors_toolkit_manifests(tmp_path, capsys, page_result):
     xml = output_dir / "volume" / "page.jpg.xml"
     assert set(output_dir.rglob("*.xml")) == {xml}
     assert ET.parse(xml).findtext(".//a:fileName", namespaces=NS) == "original.jpg"
+
+
+def test_single_and_batch_exports_preserve_block_ids_after_filtering(
+    tmp_path, page_result
+):
+    payload = page_result.to_dict()
+    payload["cells"][1]["bbox"] = [40, 0, 101, 30]
+    result = ParseResult.from_dict(payload)
+    page = tmp_path / "page.jpg.json"
+    page.write_text(result.to_json(), encoding="utf-8")
+
+    assert to_alto_xml(result, source_image_filename="page.jpg") is None
+    xml = to_alto_xml(
+        result, source_image_filename="page.jpg", on_invalid_box="drop-box"
+    )
+    assert xml is not None
+    blocks = ET.fromstring(xml).findall(".//a:PrintSpace/*", NS)
+    assert [block.get("ID") for block in blocks] == ["B1", "B3"]
+    assert "Table text" not in xml
+    assert export_alto(page, on_invalid_box="drop-box")["exported"] == 1
+    assert page.with_suffix(".xml").read_text(encoding="utf-8") == xml
+
+
+def test_malformed_box_alone_triggers_saved_page_policy(tmp_path, page_result):
+    payload = page_result.to_dict()
+    del payload["cells"][1]["bbox"]
+    page = tmp_path / "page.json"
+    page.write_text(json.dumps(payload), encoding="utf-8")
+    assert export_alto(page)["dropped_documents"] == 1
+    assert not page.with_suffix(".xml").exists()
+    assert export_alto(page, on_invalid_box="drop-box")["exported"] == 1
+    assert "Table text" not in page.with_suffix(".xml").read_text(encoding="utf-8")
+
+
+def test_unknown_box_policy_rejected_even_for_empty_batch(tmp_path, page_result):
+    invalid = cast(InvalidBoxPolicy, "unknown")
+    with pytest.raises(ValueError, match="Unknown invalid box policy"):
+        export_alto(tmp_path, on_invalid_box=invalid)
+    with pytest.raises(ValueError, match="Unknown invalid box policy"):
+        to_alto_xml(
+            page_result, source_image_filename="page.jpg", on_invalid_box=invalid
+        )
