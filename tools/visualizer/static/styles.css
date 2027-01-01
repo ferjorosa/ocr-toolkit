@@ -1,0 +1,133 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  height: 100dvh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  color: #142c34;
+  background: #f6f7f5;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+
+header,
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 14px;
+}
+
+header {
+  color: white;
+  background: #122d36;
+}
+
+header strong {
+  font-size: 17px;
+  margin-right: 8px;
+}
+
+header select {
+  max-width: 40vw;
+}
+
+button,
+select {
+  padding: 6px 9px;
+  color: #163943;
+  background: white;
+  border: 1px solid #c9d6d3;
+  border-radius: 6px;
+  font: 500 13px system-ui, sans-serif;
+}
+
+button,
+select,
+input[type="checkbox"] {
+  cursor: pointer;
+}
+
+button:hover {
+  background: #e5efeb;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.toolbar {
+  background: white;
+  border-bottom: 1px solid #d6dfdd;
+}
+
+label {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.spacer {
+  flex: 1;
+}
+
+#status {
+  color: #a7382d;
+}
+
+main {
+  flex: 1;
+  min-height: 0;
+}
+
+#viewport {
+  height: 100%;
+  overflow: auto;
+  background: #435358;
+}
+
+#canvas {
+  position: relative;
+  width: 100%;
+  margin: 0 auto;
+  background: #222;
+}
+
+#scan {
+  display: block;
+  width: 100%;
+}
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+#overlay rect {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+#paragraphs rect {
+  stroke: #3e5ee4;
+  stroke-width: 2;
+  stroke-dasharray: 6 3;
+}
+
+#words rect {
+  fill: rgba(18, 128, 116, 0.07);
+  stroke: #0c8b7b;
+  stroke-width: 1.15;
+}
+
+#overlay.hide-paragraphs #paragraphs,
+#overlay.hide-words #words {
+  display: none;
+}
