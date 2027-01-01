@@ -19,6 +19,10 @@ _REVISION = "f7fd70f3fd22b615f41bada4674ac2462f938339"
 _SHA256 = "15313b51ace64cbfa81f8f6ef25ad64f04e5a6fb7f7823e67b107527bc081ac9"
 
 
+class KrakenOutOfMemoryError(RuntimeError):
+    """CUDA memory exhaustion during alignment of an individual page."""
+
+
 def _recognizer_path(hub: Any, cache_dir: Path | None) -> Path:
     """Fetch the pinned recognizer and verify cached and downloaded weights."""
     path = Path(
@@ -55,6 +59,18 @@ def has_alignable_text(block: LayoutBlock) -> bool:
     return block["category"] != "Picture" and bool(block.get("text", "").strip())
 
 
+def validate_cuda_memory_limit(
+    device: Literal["cpu", "cuda"] | None, limit_mib: int | None
+) -> None:
+    """Validate an optional per-process PyTorch CUDA allocator budget."""
+    if limit_mib is None:
+        return
+    if device != "cuda":
+        raise ValueError("cuda_memory_limit_mib requires the CUDA device")
+    if type(limit_mib) is not int or limit_mib < 1:
+        raise ValueError("cuda_memory_limit_mib must be a positive integer")
+
+
 class KrakenAligner:
     """
     Load Kraken's bundled BLLA and the historical PP-OCRv6 Medium recognizer.
@@ -68,10 +84,22 @@ class KrakenAligner:
         *,
         device: Literal["cpu", "cuda"] = "cpu",
         cache_dir: Path | None = None,
+        num_threads: int | None = None,
+        cuda_memory_limit_mib: int | None = None,
     ) -> None:
-        """Select a device and load the pinned weights from the Hugging Face cache."""
+        """
+        Select a device and load the pinned weights from the Hugging Face cache.
+
+        Thread settings and CUDA allocator limits apply to the current process.
+        Set num_threads once, before running any models in that process.
+        """
         if device not in ("cpu", "cuda"):
             raise ValueError(f"Expected 'cpu' or 'cuda', got {device!r}")
+        validate_cuda_memory_limit(device, cuda_memory_limit_mib)
+        if num_threads is not None and (
+            type(num_threads) is not int or num_threads < 1
+        ):
+            raise ValueError("num_threads must be a positive integer")
 
         try:
             torch = import_module("torch")
@@ -91,6 +119,16 @@ class KrakenAligner:
                 "CUDA was requested but PyTorch cannot access a CUDA device. "
                 "Check the driver and PyTorch installation or use device='cpu'."
             )
+        self._out_of_memory_error = torch.cuda.OutOfMemoryError
+        if num_threads is not None:
+            torch.set_num_threads(num_threads)
+            torch.set_num_interop_threads(num_threads)
+        if cuda_memory_limit_mib is not None:
+            total_memory = torch.cuda.get_device_properties(0).total_memory
+            fraction = cuda_memory_limit_mib * 2**20 / total_memory
+            if fraction > 1:
+                raise ValueError("cuda_memory_limit_mib exceeds CUDA device memory")
+            torch.cuda.set_per_process_memory_fraction(fraction, device=0)
         # Kraken delegates placement to Lightning during prediction. Explicitly
         # select CPU as well, since the default accelerator is auto-detected.
         devices = [0] if device == "cuda" else 1
@@ -176,7 +214,12 @@ class KrakenAligner:
             if left >= right or top >= bottom:
                 continue
             with image.crop((left, top, right, bottom)) as crop:
-                boxes = self.align_block(crop, block["text"], page_height=image.height)
+                try:
+                    boxes = self.align_block(
+                        crop, block["text"], page_height=image.height
+                    )
+                except self._out_of_memory_error as error:
+                    raise KrakenOutOfMemoryError(str(error)) from error
             page[index] = {
                 i: (x0 + left, y0 + top, x1 + left, y1 + top)
                 for i, (x0, y0, x1, y1) in boxes.items()

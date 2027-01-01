@@ -95,6 +95,17 @@ def alto_main(argv: list[str] | None = None) -> int:
         choices=("cpu", "cuda"),
         help="Kraken inference device with --images (default: cpu).",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of parallel page workers (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--cuda-memory-limit-mib",
+        type=int,
+        help="Optional PyTorch CUDA allocator limit in MiB per worker.",
+    )
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_export(
@@ -108,6 +119,8 @@ def alto_main(argv: list[str] | None = None) -> int:
             images=args.images,
             device=args.device,
             resume=args.resume,
+            workers=args.workers,
+            cuda_memory_limit_mib=args.cuda_memory_limit_mib,
         ),
     )
 

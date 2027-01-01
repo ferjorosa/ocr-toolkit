@@ -13,12 +13,17 @@ from ocr_toolkit.alignment import KrakenAligner, kraken
 from ocr_toolkit.models.result import LayoutBlock
 
 
+class _CudaOOM(RuntimeError):
+    pass
+
+
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
     weights = tmp_path / "medium.safetensors"
     weights.write_bytes(b"recognizer")
     monkeypatch.setattr(kraken, "_SHA256", hashlib.sha256(b"recognizer").hexdigest())
     torch, hub, tasks = Mock(), Mock(), Mock()
+    torch.cuda.OutOfMemoryError = _CudaOOM
     hub.hf_hub_download.return_value = str(weights)
     configs = SimpleNamespace(
         SegmentationInferenceConfig=SimpleNamespace,
@@ -84,6 +89,28 @@ def test_unavailable_cuda_fails_before_download(backend):
     with pytest.raises(RuntimeError, match="CUDA"):
         KrakenAligner(device="cuda")
     hub.hf_hub_download.assert_not_called()
+
+
+def test_configure_worker_resources_before_loading(backend):
+    torch, hub, tasks, _ = backend
+    torch.cuda.is_available.return_value = True
+    torch.cuda.get_device_properties.return_value.total_memory = 32 * 2**30
+    KrakenAligner(device="cuda", num_threads=1, cuda_memory_limit_mib=2048)
+    torch.set_num_threads.assert_called_once_with(1)
+    torch.set_num_interop_threads.assert_called_once_with(1)
+    torch.cuda.set_per_process_memory_fraction.assert_called_once_with(0.0625, device=0)
+    tasks.SegmentationTaskModel.load_model.assert_called_once_with()
+    hub.hf_hub_download.assert_called_once()
+
+
+def test_cuda_memory_limit_rejects_larger_than_device(backend):
+    torch, hub, _, _ = backend
+    torch.cuda.is_available.return_value = True
+    torch.cuda.get_device_properties.return_value.total_memory = 2**30
+    with pytest.raises(ValueError, match="exceeds CUDA device memory"):
+        KrakenAligner(device="cuda", cuda_memory_limit_mib=2048)
+    hub.hf_hub_download.assert_not_called()
+    torch.cuda.set_per_process_memory_fraction.assert_not_called()
 
 
 def test_invalid_device_raises_before_loading(monkeypatch):
@@ -209,3 +236,21 @@ def test_page_uses_independent_tight_crops_and_original_ids(backend, monkeypatch
         }
         assert page.getpixel((7, 9)) == 15
     assert seen == [((18, 21), 15, "a", 80), ((100, 80), 0, "a", 80)]
+
+
+def test_page_oom_is_recoverable_without_reinitializing_kraken(backend, monkeypatch):
+    aligner = KrakenAligner()
+    align = Mock(side_effect=[_CudaOOM("allocation failed"), {0: (1, 2, 4, 5)}])
+    monkeypatch.setattr(aligner, "align_block", align)
+    blocks: list[tuple[int, LayoutBlock]] = [
+        (1, {"category": "Text", "bbox": [0, 0, 30, 20], "text": "a"})
+    ]
+    with Image.new("RGB", (100, 80)) as page:
+        with pytest.raises(kraken.KrakenOutOfMemoryError, match="allocation failed"):
+            aligner.align_page(page, blocks)
+        assert aligner.align_page(page, blocks) == {1: {0: (1, 2, 4, 5)}}
+
+        align.side_effect = RuntimeError("unexpected failure")
+        with pytest.raises(RuntimeError, match="unexpected failure") as error:
+            aligner.align_page(page, blocks)
+        assert type(error.value) is RuntimeError

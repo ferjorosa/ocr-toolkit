@@ -151,12 +151,15 @@ uv run alto --input ./output --output ./alto --on-invalid-box drop-box
 
 - `--on-invalid-box drop-document` (default): skips a page's XML if any box is malformed, has zero area, or extends past the image bounds.
 - `--on-invalid-box drop-box`: drops only the invalid boxes (and their text) and exports the rest of the page.
+- `--workers N` processes up to N independent pages concurrently (default: 1).
 
 By default, the exporter produces block-level ALTO v3.0 XML, maps model-specific layout categories (e.g., `Picture` → `Illustration`, `Table` → `ComposedBlock` with preserved text), and records the model identifier in `<processingSoftware>`.
 
 #### Word boxes with Kraken
 
 Pass `--images` to align the saved transcription against the original scans. Install the optional dependencies with `uv sync --locked --extra kraken`. The first page with text to align triggers model loading. See [model caching](#optional-kraken-alignment) for offline use.
+
+The saved OCR JSON remains the source for the transcription and paragraph coordinates. Kraken calculates word coordinates during export and returns them as an in-memory `PageAlignment`. The ALTO serializer combines those coordinates with the original text to produce the word-level XML. No intermediate word-level JSON file is created.
 
 ```sh
 # One JSON file and its scan on CPU
@@ -169,6 +172,23 @@ uv run --extra kraken alto --input ./output --images ./images --output ./alto --
 For a directory, `volume/page.jpg.json` pairs with `volume/page.jpg` under the image root. When a manifest supplies a source filename, the exporter uses its basename in the matching subdirectory. A plain `page.json` needs a unique supported scan with the same stem. Missing, ambiguous, unreadable or differently sized scans count as failed pages. Existing XML is left untouched for those pages.
 
 The exporter applies `--on-invalid-box` first, then processes each retained text block independently with no padding or overlap deduplication. Kraken detects and reads lines to determine where the original words belong. It then aligns the original text to those lines. The output keeps one `String` per source word in order, including repeated words. A word without a usable box gets the paragraph coordinates and `TAGREFS="paragraph-fallback"`. A word box is an estimate, even when the transcription is correct.
+
+#### Parallel ALTO exports
+
+Each worker loads its own Kraken models on demand and reuses them across pages. Parallel Kraken workers use one PyTorch CPU thread each. The exporter schedules at most one outstanding page per worker and checks existing outputs before scheduling when `--resume` is enabled. A fully resumed batch starts no workers.
+
+For example, on a 32 GiB NVIDIA GPU, start with eight workers and an optional 2,750 MiB PyTorch allocator limit per process.
+
+```sh
+uv run --extra kraken alto --input ./output --images ./images --output ./alto \
+    --device cuda --workers 8 --cuda-memory-limit-mib 2750 --resume
+```
+
+`--cuda-memory-limit-mib` requires `--images` and `--device cuda`. It limits PyTorch's caching allocator in each worker process (1 MiB = 1,048,576 bytes). CUDA contexts and other GPU allocations consume additional memory. The default has no explicit per-process limit. Adjust the worker count and allocator limit for your hardware and page sizes.
+
+CUDA out-of-memory errors during page alignment and excessively large images rejected by Pillow count as failed pages. Other pages continue processing. Model initialization errors stop the export. To retry failed pages, use `--resume` with the same alignment settings and adjust the number of workers or the memory limit if needed.
+
+In Python, pass `workers=8` and `cuda_memory_limit_mib=2750` to `export_alto()`.
 
 ### Plain text (`txt`)
 

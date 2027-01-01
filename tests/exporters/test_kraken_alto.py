@@ -1,6 +1,8 @@
 """Exercise image pairing and word-level batch export without model downloads."""
 
 import json
+import struct
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -10,6 +12,7 @@ import pytest
 from PIL import Image
 
 from ocr_toolkit import ParseResult
+from ocr_toolkit.alignment.kraken import KrakenOutOfMemoryError
 from ocr_toolkit.cli import alto_main
 from ocr_toolkit.exporters import alto, export_alto
 from ocr_toolkit.pipeline.writer import finish_page, page_paths
@@ -67,7 +70,9 @@ def test_cli_mirrors_tree_loads_once_and_preserves_every_word(
     ]
     assert alto_main(args) == 0
     assert json.loads(capsys.readouterr().out)["exported"] == 2
-    backend.assert_called_once_with(device="cuda")
+    backend.assert_called_once_with(
+        device="cuda", num_threads=None, cuda_memory_limit_mib=None
+    )
     calls = backend.return_value.align_page.call_args_list
     assert len(calls) == 2
     for call in calls:
@@ -92,7 +97,9 @@ def test_explicit_scan_and_default_cpu(tmp_path, result, backend):
     image = tmp_path / "original.tif"
     scan(image)
     assert export_alto(page, images=image, on_invalid_box="drop-box")["exported"] == 1
-    backend.assert_called_once_with(device="cpu")
+    backend.assert_called_once_with(
+        device="cpu", num_threads=None, cuda_memory_limit_mib=None
+    )
     doc = ET.parse(tmp_path / "page.xml")
     assert doc.findtext(".//{*}fileName") == "original.tif"
 
@@ -112,6 +119,39 @@ def test_resume_bypasses_json_scans_and_kraken(tmp_path, backend, capsys):
     assert export_alto(page, images=tmp_path, resume=True)["resumed"] == 1
     backend.assert_not_called()
     assert output.read_text() == "<alto/>"
+
+
+def test_cuda_memory_limit_is_forwarded_to_kraken(tmp_path, result, backend, capsys):
+    page = tmp_path / "page.json"
+    page.write_text(result.to_json())
+    image = tmp_path / "page.png"
+    scan(image)
+    args = [
+        "--input",
+        str(page),
+        "--images",
+        str(image),
+        "--device",
+        "cuda",
+        "--on-invalid-box",
+        "drop-box",
+        "--cuda-memory-limit-mib",
+        "2750",
+    ]
+    assert alto_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["exported"] == 1
+    backend.assert_called_once_with(
+        device="cuda", num_threads=None, cuda_memory_limit_mib=2750
+    )
+
+
+@pytest.mark.parametrize(("device", "limit"), [("cpu", 2750), ("cuda", 0)])
+def test_invalid_cuda_memory_limit_rejected(tmp_path, backend, device, limit):
+    with pytest.raises(ValueError, match="cuda_memory_limit_mib"):
+        export_alto(
+            tmp_path, images=tmp_path, device=device, cuda_memory_limit_mib=limit
+        )
+    backend.assert_not_called()
 
 
 def test_resume_realigns_only_empty_or_missing_xml(tmp_path, result, backend):
@@ -209,6 +249,47 @@ def test_missing_ambiguous_and_wrong_size_scans_fail_only_their_page(
     assert old.read_text() == "unchanged"
     assert (tmp_path / "good.xml").exists()
     backend.return_value.align_page.assert_called_once()
+
+
+def test_cuda_oom_fails_only_one_page_and_resume_retries_it(tmp_path, result, backend):
+    for name in ("one", "two", "three"):
+        (tmp_path / f"{name}.json").write_text(result.to_json())
+        scan(tmp_path / f"{name}.png")
+    align = backend.return_value.align_page
+    align.side_effect = [KrakenOutOfMemoryError("CUDA out of memory"), {}, {}]
+    counts = export_alto(tmp_path, images=tmp_path, on_invalid_box="drop-box")
+    assert counts["failed"] == 1 and counts["exported"] == 2
+    assert align.call_count == 3
+    completed = {p: p.stat().st_mtime_ns for p in tmp_path.glob("*.xml")}
+    assert len(completed) == 2
+
+    align.side_effect = None
+    counts = export_alto(
+        tmp_path, images=tmp_path, on_invalid_box="drop-box", resume=True
+    )
+    assert counts["resumed"] == 2 and counts["exported"] == 1
+    assert align.call_count == 4
+    assert len(list(tmp_path.glob("*.xml"))) == 3
+    assert all(p.stat().st_mtime_ns == mtime for p, mtime in completed.items())
+
+
+def test_oversized_image_does_not_stop_parallel_export(tmp_path, result):
+    page = replace(result, cells=[])
+    for name in ("huge", "one", "two"):
+        (tmp_path / f"{name}.json").write_text(page.to_json())
+        scan(tmp_path / f"{name}.png")
+    huge = tmp_path / "huge.png"
+    # Change the PNG dimensions in its header without allocating a large image.
+    content = bytearray(huge.read_bytes())
+    content[16:24] = struct.pack(">II", 20_000, 20_000)
+    content[29:33] = struct.pack(">I", zlib.crc32(content[12:29]))
+    huge.write_bytes(content)
+    with pytest.raises(Image.DecompressionBombError):
+        Image.open(huge)
+
+    counts = export_alto(tmp_path, images=tmp_path, workers=2)
+    assert counts["failed"] == 1 and counts["exported"] == 2
+    assert {path.name for path in tmp_path.glob("*.xml")} == {"one.xml", "two.xml"}
 
 
 def test_manifest_uses_basename_and_verifies_json_before_alignment(

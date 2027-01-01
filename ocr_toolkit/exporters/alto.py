@@ -11,8 +11,15 @@ from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
 
+from PIL import Image
+
 from ocr_toolkit.alignment import BlockAlignment, PageAlignment, aligned_words
-from ocr_toolkit.alignment.kraken import KrakenAligner, has_alignable_text
+from ocr_toolkit.alignment.kraken import (
+    KrakenAligner,
+    KrakenOutOfMemoryError,
+    has_alignable_text,
+    validate_cuda_memory_limit,
+)
 from ocr_toolkit.exporters.common import export_pages, load_page
 from ocr_toolkit.geometry import InvalidBoxPolicy, filter_blocks, validate_box_policy
 from ocr_toolkit.models.result import LayoutBlock, ParseResult
@@ -127,17 +134,33 @@ def export_alto(
     images: Path | None = None,
     device: Literal["cpu", "cuda"] | None = None,
     resume: bool = False,
+    workers: int = 1,
+    cuda_memory_limit_mib: int | None = None,
 ) -> dict[str, int | float]:
     """
     Export saved pages and return outcome counts, elapsed seconds and pages/s.
 
     Set resume=True to trust non-empty XML files without checking inputs,
     alignment mode or other settings. These pages count as resumed.
+
+    With workers > 1, each process reuses its own lazily loaded Kraken aligner.
+    cuda_memory_limit_mib optionally limits PyTorch's CUDA allocator per process.
     """
     validate_box_policy(on_invalid_box)
     if device is not None and images is None:
         raise ValueError("--device requires --images")
-    words = _WordExport(input_path, images, device or "cpu") if images else None
+    validate_cuda_memory_limit(device, cuda_memory_limit_mib)
+    words = (
+        _WordExport(
+            input_path,
+            images,
+            device or "cpu",
+            num_threads=1 if workers > 1 else None,
+            cuda_memory_limit_mib=cuda_memory_limit_mib,
+        )
+        if images
+        else None
+    )
     return export_pages(
         input_path,
         output_dir,
@@ -145,14 +168,21 @@ def export_alto(
         write_page=partial(_export_page, on_invalid_box=on_invalid_box, words=words),
         outcomes=("exported", "dropped_documents", "skipped", "failed"),
         resume=resume,
+        workers=workers,
     )
 
 
 class _WordExport:
-    """Pair JSON paths with scans and share one aligner across eligible pages."""
+    """Pair JSON paths with scans and reuse one aligner within each process."""
 
     def __init__(
-        self, input_path: Path, images: Path, device: Literal["cpu", "cuda"]
+        self,
+        input_path: Path,
+        images: Path,
+        device: Literal["cpu", "cuda"],
+        *,
+        num_threads: int | None,
+        cuda_memory_limit_mib: int | None,
     ) -> None:
         single = input_path.is_file()
         self.root = input_path.resolve().parent if single else input_path.resolve()
@@ -163,6 +193,8 @@ class _WordExport:
         if not self.single_image and not images.is_dir():
             raise ValueError(f"Image path does not exist: {images}")
         self.device = device
+        self.num_threads = num_threads
+        self.cuda_memory_limit_mib = cuda_memory_limit_mib
         self._indexed_folder: Path | None = None
         self._by_stem: dict[str, list[Path]] = {}
 
@@ -170,7 +202,11 @@ class _WordExport:
     def aligner(self) -> KrakenAligner:
         """Delay loading until a scan has passed the page checks."""
         try:
-            return KrakenAligner(device=self.device)
+            return KrakenAligner(
+                device=self.device,
+                num_threads=self.num_threads,
+                cuda_memory_limit_mib=self.cuda_memory_limit_mib,
+            )
         except (OSError, ValueError) as error:
             raise RuntimeError(f"Could not initialize Kraken: {error}") from error
 
@@ -262,17 +298,21 @@ def _export_page(
     source_name = page.source_name
     alignment = None
     if words is not None:
-        scan = words.scan(path, source_name)
-        source_name = scan.name
-        with render_image(scan) as image:
-            expected = (page.result.page_width, page.result.page_height)
-            if image.size != expected:
-                raise ValueError(
-                    f"Image size {image.size} does not match OCR size {expected}"
-                )
-            alignment = {}
-            if any(has_alignable_text(block) for _, block in blocks):
-                alignment = words.aligner.align_page(image, blocks)
+        try:
+            scan = words.scan(path, source_name)
+            source_name = scan.name
+            with render_image(scan) as image:
+                expected = (page.result.page_width, page.result.page_height)
+                if image.size != expected:
+                    raise ValueError(
+                        f"Image size {image.size} does not match OCR size {expected}"
+                    )
+                alignment = {}
+                if any(has_alignable_text(block) for _, block in blocks):
+                    alignment = words.aligner.align_page(image, blocks)
+        except (Image.DecompressionBombError, KrakenOutOfMemoryError) as error:
+            logger.error("%s: %s", path, error)
+            return "failed"
     xml = _serialize(page.result, source_name, blocks, alignment)
     if page.malformed_boxes:
         logger.warning(

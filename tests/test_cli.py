@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from ocr_toolkit.cli import ocr_main
+from ocr_toolkit.cli import alto_main, ocr_main
 from ocr_toolkit.models.result import ParseResult
 
 
@@ -151,5 +151,59 @@ def test_invalid_batch_settings_fail_before_creating_output(tmp_path, arguments)
     output = tmp_path / "out"
     with pytest.raises(SystemExit) as error:
         ocr_main(["--input", str(tmp_path), "--output", str(output), *arguments])
+    assert error.value.code == 2
+    assert not output.exists()
+
+
+def test_alto_cli_parallel_resume_and_verbose(tmp_path):
+    source, output = tmp_path / "ocr", tmp_path / "alto"
+    source.mkdir()
+    for name, filtered in (("good", False), ("skipped", True)):
+        page = ParseResult(
+            cells=None if filtered else [],
+            raw_response="",
+            filtered=filtered,
+            finish_reason="stop",
+            page_width=80,
+            page_height=60,
+        )
+        (source / f"{name}.json").write_text(page.to_json())
+    executable = Path(sysconfig.get_path("scripts")) / (
+        "alto.exe" if sys.platform == "win32" else "alto"
+    )
+    command = [
+        str(executable),
+        "--input",
+        str(source),
+        "--output",
+        str(output),
+        "--workers",
+        "2",
+        "--verbose",
+    ]
+    run = subprocess.run(
+        command, cwd=tmp_path, capture_output=True, text=True, timeout=30
+    )
+    assert run.returncode == 0, run.stderr
+    counts = json.loads(run.stdout)
+    assert counts["exported"] == counts["skipped"] == 1
+    assert "skipped due to failed or truncated OCR" in run.stderr
+
+    resumed = subprocess.run(
+        command + ["--resume"], cwd=tmp_path, capture_output=True, text=True, timeout=30
+    )
+    assert resumed.returncode == 0, resumed.stderr
+    counts = json.loads(resumed.stdout)
+    assert counts["resumed"] == counts["skipped"] == 1
+    assert counts["exported"] == 0
+
+
+@pytest.mark.parametrize(
+    "arguments", [["--workers", "0"], ["--cuda-memory-limit-mib", "2750"]]
+)
+def test_invalid_alto_worker_settings_fail_before_creating_output(tmp_path, arguments):
+    output = tmp_path / "out"
+    with pytest.raises(SystemExit) as error:
+        alto_main(["--input", str(tmp_path), "--output", str(output), *arguments])
     assert error.value.code == 2
     assert not output.exists()
