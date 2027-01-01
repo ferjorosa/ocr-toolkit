@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ALTO visualizer</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header>
+    <strong>ALTO visualizer</strong>
+    <label>Folder <select id="folder"></select></label>
+    <button id="prev" title="Previous page">‹</button>
+    <select id="page" aria-label="Page"></select>
+    <button id="next" title="Next page">›</button>
+    <span id="counter"></span>
+  </header>
+  <div class="toolbar">
+    <button id="zoom-out" title="Zoom out">−</button>
+    <button id="zoom-fit">Fit</button>
+    <button id="zoom-in" title="Zoom in">+</button>
+    <span id="zoom-label">100%</span>
+    <span class="spacer"></span>
+    <label><input id="show-paragraphs" type="checkbox" checked> Paragraphs</label>
+    <label><input id="show-words" type="checkbox" checked> Words</label>
+    <span id="status"></span>
+  </div>
+  <main>
+    <div id="viewport">
+      <div id="canvas">
+        <img id="scan" alt="Original scan">
+        <svg id="overlay" xmlns="http://www.w3.org/2000/svg">
+          <g id="paragraphs"></g>
+          <g id="words"></g>
+        </svg>
+      </div>
+    </div>
+    <aside>
+      <div class="panel-header">Transcription</div>
+      <div id="transcription"></div>
+    </aside>
+  </main>
+  <script src="/static/visualizer.js"></script>
+</body>
+</html>
