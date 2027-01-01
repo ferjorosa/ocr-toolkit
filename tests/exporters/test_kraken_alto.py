@@ -67,7 +67,9 @@ def test_cli_mirrors_tree_loads_once_and_preserves_every_word(
     ]
     assert alto_main(args) == 0
     assert json.loads(capsys.readouterr().out)["exported"] == 2
-    backend.assert_called_once_with(device="cuda")
+    backend.assert_called_once_with(
+        device="cuda", num_threads=None, cuda_memory_limit_mib=None
+    )
     calls = backend.return_value.align_page.call_args_list
     assert len(calls) == 2
     for call in calls:
@@ -92,7 +94,9 @@ def test_explicit_scan_and_default_cpu(tmp_path, result, backend):
     image = tmp_path / "original.tif"
     scan(image)
     assert export_alto(page, images=image, on_invalid_box="drop-box")["exported"] == 1
-    backend.assert_called_once_with(device="cpu")
+    backend.assert_called_once_with(
+        device="cpu", num_threads=None, cuda_memory_limit_mib=None
+    )
     doc = ET.parse(tmp_path / "page.xml")
     assert doc.findtext(".//{*}fileName") == "original.tif"
 
@@ -112,6 +116,33 @@ def test_resume_bypasses_json_scans_and_kraken(tmp_path, backend, capsys):
     assert export_alto(page, images=tmp_path, resume=True)["resumed"] == 1
     backend.assert_not_called()
     assert output.read_text() == "<alto/>"
+
+
+def test_cuda_memory_limit_is_forwarded_to_kraken(tmp_path, result, backend):
+    page = tmp_path / "page.json"
+    page.write_text(result.to_json())
+    image = tmp_path / "page.png"
+    scan(image)
+    counts = export_alto(
+        page,
+        images=image,
+        device="cuda",
+        on_invalid_box="drop-box",
+        cuda_memory_limit_mib=2750,
+    )
+    assert counts["exported"] == 1
+    backend.assert_called_once_with(
+        device="cuda", num_threads=None, cuda_memory_limit_mib=2750
+    )
+
+
+@pytest.mark.parametrize(("device", "limit"), [("cpu", 2750), ("cuda", 0)])
+def test_invalid_cuda_memory_limit_rejected(tmp_path, backend, device, limit):
+    with pytest.raises(ValueError, match="cuda_memory_limit_mib"):
+        export_alto(
+            tmp_path, images=tmp_path, device=device, cuda_memory_limit_mib=limit
+        )
+    backend.assert_not_called()
 
 
 def test_resume_realigns_only_empty_or_missing_xml(tmp_path, result, backend):

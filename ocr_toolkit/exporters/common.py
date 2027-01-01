@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import multiprocessing
+import os
 import re
 import stat
 from collections import Counter
@@ -29,7 +30,8 @@ from ocr_toolkit.pipeline.writer import read_verified_result, result_status
 
 logger = logging.getLogger(__name__)
 _RUN_SUMMARY = re.compile(r"run_[0-9a-f]{32}\.json")
-_worker_export: Callable[[Path], str]
+_PageJob = tuple[Path, Path]
+_worker_export: Callable[[_PageJob], str]
 
 
 @dataclass(frozen=True)
@@ -75,19 +77,13 @@ def export_pages(
     output_dir = Path(output_dir or root).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     summary = dict.fromkeys((*outcomes, "resumed"), 0)
-    export = partial(
-        _process_page,
-        root=root,
-        output_dir=output_dir,
-        suffix=suffix,
-        write_page=write_page,
-        resume=resume,
-    )
+    export = partial(_process_page, root=root, write_page=write_page)
     with FileLock(output_dir / ".ocr-toolkit.lock", timeout=0):
+        jobs = _pending_jobs(pages, root, output_dir, suffix, resume, summary)
         counts = (
-            Counter(map(export, pages))
+            Counter(map(export, jobs))
             if workers == 1
-            else _parallel_export(pages, export, workers)
+            else _parallel_export(jobs, export, workers)
         )
         for status, count in counts.items():
             summary[status] += count
@@ -99,43 +95,71 @@ def export_pages(
     }
 
 
-def _process_page(
-    path: Path,
-    *,
+def _pending_jobs(
+    pages: Iterator[Path],
     root: Path,
     output_dir: Path,
     suffix: str,
-    write_page: Callable[[Path, Path], str],
     resume: bool,
+    summary: dict[str, int],
+) -> Iterator[_PageJob]:
+    """Resolve destinations and skip completed outputs before scheduling."""
+    for path in pages:
+        relative = path.relative_to(root)
+        destination = output_dir / relative.with_suffix(suffix)
+        try:
+            if resume and _has_output(destination):
+                summary["resumed"] += 1
+                continue
+        except OSError as error:
+            logger.error("%s: %s", relative, error)
+            summary["failed"] += 1
+            continue
+        yield path, destination
+
+
+def _process_page(
+    job: _PageJob,
+    *,
+    root: Path,
+    write_page: Callable[[Path, Path], str],
 ) -> str:
     """Run one page export and preserve the batch's outcome semantics."""
-    relative = path.relative_to(root)
-    destination = output_dir / relative.with_suffix(suffix)
+    path, destination = job
     try:
-        if resume and _has_output(destination):
-            return "resumed"
         return write_page(path, destination)
     except (OSError, ValueError) as error:
-        logger.error("%s: %s", relative, error)
+        logger.error("%s: %s", path.relative_to(root), error)
         return "failed"
 
 
-def _initialize_worker(export: Callable[[Path], str]) -> None:
+def _initialize_worker(export: Callable[[_PageJob], str]) -> None:
     """Keep the page exporter and its lazily loaded model local to a process."""
     global _worker_export
     _worker_export = export
+    # Avoid oversubscribing native thread pools when running independent processes.
+    for name in (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ.setdefault(name, "1")
 
 
-def _export_in_worker(path: Path) -> str:
+def _export_in_worker(job: _PageJob) -> str:
     """Process a page with the worker's existing exporter."""
-    return _worker_export(path)
+    return _worker_export(job)
 
 
 def _parallel_export(
-    pages: Iterator[Path], export: Callable[[Path], str], workers: int
+    jobs: Iterator[_PageJob], export: Callable[[_PageJob], str], workers: int
 ) -> Counter[str]:
     """Process independent pages with one outstanding task per worker."""
     counts: Counter[str] = Counter()
+    initial = list(islice(jobs, workers))
+    if not initial:
+        return counts
     # CUDA requires a fresh process rather than an inherited CUDA context.
     with ProcessPoolExecutor(
         max_workers=workers,
@@ -143,16 +167,14 @@ def _parallel_export(
         initializer=_initialize_worker,
         initargs=(export,),
     ) as pool:
-        pending = {
-            pool.submit(_export_in_worker, path) for path in islice(pages, workers)
-        }
+        pending = {pool.submit(_export_in_worker, job) for job in initial}
         while pending:
             completed, pending = wait(pending, return_when=FIRST_COMPLETED)
             for future in completed:
                 counts[future.result()] += 1
-                path = next(pages, None)
-                if path is not None:
-                    pending.add(pool.submit(_export_in_worker, path))
+                job = next(jobs, None)
+                if job is not None:
+                    pending.add(pool.submit(_export_in_worker, job))
     return counts
 
 

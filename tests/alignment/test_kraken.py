@@ -86,6 +86,28 @@ def test_unavailable_cuda_fails_before_download(backend):
     hub.hf_hub_download.assert_not_called()
 
 
+def test_configure_worker_resources_before_loading(backend):
+    torch, hub, tasks, _ = backend
+    torch.cuda.is_available.return_value = True
+    torch.cuda.get_device_properties.return_value.total_memory = 32 * 2**30
+    KrakenAligner(device="cuda", num_threads=1, cuda_memory_limit_mib=2048)
+    torch.set_num_threads.assert_called_once_with(1)
+    torch.set_num_interop_threads.assert_called_once_with(1)
+    torch.cuda.set_per_process_memory_fraction.assert_called_once_with(0.0625, device=0)
+    tasks.SegmentationTaskModel.load_model.assert_called_once_with()
+    hub.hf_hub_download.assert_called_once()
+
+
+def test_cuda_memory_limit_rejects_larger_than_device(backend):
+    torch, hub, _, _ = backend
+    torch.cuda.is_available.return_value = True
+    torch.cuda.get_device_properties.return_value.total_memory = 2**30
+    with pytest.raises(ValueError, match="exceeds CUDA device memory"):
+        KrakenAligner(device="cuda", cuda_memory_limit_mib=2048)
+    hub.hf_hub_download.assert_not_called()
+    torch.cuda.set_per_process_memory_fraction.assert_not_called()
+
+
 def test_invalid_device_raises_before_loading(monkeypatch):
     imports = Mock()
     monkeypatch.setattr(kraken, "import_module", imports)
