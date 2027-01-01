@@ -11,9 +11,12 @@ from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
 
+from PIL import Image
+
 from ocr_toolkit.alignment import BlockAlignment, PageAlignment, aligned_words
 from ocr_toolkit.alignment.kraken import (
     KrakenAligner,
+    KrakenOutOfMemoryError,
     has_alignable_text,
     validate_cuda_memory_limit,
 )
@@ -295,17 +298,21 @@ def _export_page(
     source_name = page.source_name
     alignment = None
     if words is not None:
-        scan = words.scan(path, source_name)
-        source_name = scan.name
-        with render_image(scan) as image:
-            expected = (page.result.page_width, page.result.page_height)
-            if image.size != expected:
-                raise ValueError(
-                    f"Image size {image.size} does not match OCR size {expected}"
-                )
-            alignment = {}
-            if any(has_alignable_text(block) for _, block in blocks):
-                alignment = words.aligner.align_page(image, blocks)
+        try:
+            scan = words.scan(path, source_name)
+            source_name = scan.name
+            with render_image(scan) as image:
+                expected = (page.result.page_width, page.result.page_height)
+                if image.size != expected:
+                    raise ValueError(
+                        f"Image size {image.size} does not match OCR size {expected}"
+                    )
+                alignment = {}
+                if any(has_alignable_text(block) for _, block in blocks):
+                    alignment = words.aligner.align_page(image, blocks)
+        except (Image.DecompressionBombError, KrakenOutOfMemoryError) as error:
+            logger.error("%s: %s", path, error)
+            return "failed"
     xml = _serialize(page.result, source_name, blocks, alignment)
     if page.malformed_boxes:
         logger.warning(

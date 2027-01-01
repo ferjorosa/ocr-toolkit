@@ -13,12 +13,17 @@ from ocr_toolkit.alignment import KrakenAligner, kraken
 from ocr_toolkit.models.result import LayoutBlock
 
 
+class _CudaOOM(RuntimeError):
+    pass
+
+
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
     weights = tmp_path / "medium.safetensors"
     weights.write_bytes(b"recognizer")
     monkeypatch.setattr(kraken, "_SHA256", hashlib.sha256(b"recognizer").hexdigest())
     torch, hub, tasks = Mock(), Mock(), Mock()
+    torch.cuda.OutOfMemoryError = _CudaOOM
     hub.hf_hub_download.return_value = str(weights)
     configs = SimpleNamespace(
         SegmentationInferenceConfig=SimpleNamespace,
@@ -231,3 +236,21 @@ def test_page_uses_independent_tight_crops_and_original_ids(backend, monkeypatch
         }
         assert page.getpixel((7, 9)) == 15
     assert seen == [((18, 21), 15, "a", 80), ((100, 80), 0, "a", 80)]
+
+
+def test_page_oom_is_recoverable_without_reinitializing_kraken(backend, monkeypatch):
+    aligner = KrakenAligner()
+    align = Mock(side_effect=[_CudaOOM("allocation failed"), {0: (1, 2, 4, 5)}])
+    monkeypatch.setattr(aligner, "align_block", align)
+    blocks: list[tuple[int, LayoutBlock]] = [
+        (1, {"category": "Text", "bbox": [0, 0, 30, 20], "text": "a"})
+    ]
+    with Image.new("RGB", (100, 80)) as page:
+        with pytest.raises(kraken.KrakenOutOfMemoryError, match="allocation failed"):
+            aligner.align_page(page, blocks)
+        assert aligner.align_page(page, blocks) == {1: {0: (1, 2, 4, 5)}}
+
+        align.side_effect = RuntimeError("unexpected failure")
+        with pytest.raises(RuntimeError, match="unexpected failure") as error:
+            aligner.align_page(page, blocks)
+        assert type(error.value) is RuntimeError

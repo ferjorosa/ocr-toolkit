@@ -19,6 +19,10 @@ _REVISION = "f7fd70f3fd22b615f41bada4674ac2462f938339"
 _SHA256 = "15313b51ace64cbfa81f8f6ef25ad64f04e5a6fb7f7823e67b107527bc081ac9"
 
 
+class KrakenOutOfMemoryError(RuntimeError):
+    """CUDA memory exhaustion during alignment of an individual page."""
+
+
 def _recognizer_path(hub: Any, cache_dir: Path | None) -> Path:
     """Fetch the pinned recognizer and verify cached and downloaded weights."""
     path = Path(
@@ -115,6 +119,7 @@ class KrakenAligner:
                 "CUDA was requested but PyTorch cannot access a CUDA device. "
                 "Check the driver and PyTorch installation or use device='cpu'."
             )
+        self._out_of_memory_error = torch.cuda.OutOfMemoryError
         if num_threads is not None:
             torch.set_num_threads(num_threads)
             torch.set_num_interop_threads(num_threads)
@@ -209,7 +214,12 @@ class KrakenAligner:
             if left >= right or top >= bottom:
                 continue
             with image.crop((left, top, right, bottom)) as crop:
-                boxes = self.align_block(crop, block["text"], page_height=image.height)
+                try:
+                    boxes = self.align_block(
+                        crop, block["text"], page_height=image.height
+                    )
+                except self._out_of_memory_error as error:
+                    raise KrakenOutOfMemoryError(str(error)) from error
             page[index] = {
                 i: (x0 + left, y0 + top, x1 + left, y1 + top)
                 for i, (x0, y0, x1, y1) in boxes.items()
