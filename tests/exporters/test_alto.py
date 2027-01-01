@@ -120,6 +120,38 @@ def test_batch_export_honors_toolkit_manifests(tmp_path, capsys, page_result):
     assert ET.parse(xml).findtext(".//a:fileName", namespaces=NS) == "original.jpg"
 
 
+def test_parallel_alto_matches_serial_export(tmp_path, page_result):
+    source = tmp_path / "ocr" / "volume"
+    source.mkdir(parents=True)
+    for name in ("one", "two", "three"):
+        (source / f"{name}.jpg.json").write_text(page_result.to_json())
+    (source / "invalid.json").write_text("invalid json")
+    invalid_box = page_result.to_dict()
+    invalid_box["cells"][0]["bbox"] = [-1, 0, 30, 20]
+    (source / "dropped.json").write_text(json.dumps(invalid_box))
+
+    serial, parallel = tmp_path / "serial", tmp_path / "parallel"
+    for output, workers in ((serial, 1), (parallel, 2)):
+        counts = export_alto(source.parent, output, workers=workers)
+        assert counts["exported"] == 3
+        assert counts["failed"] == counts["dropped_documents"] == 1
+        assert counts["resumed"] == counts["skipped"] == 0
+
+    files = sorted(path.relative_to(serial) for path in serial.rglob("*.xml"))
+    assert files == sorted(
+        path.relative_to(parallel) for path in parallel.rglob("*.xml")
+    )
+    assert all(
+        (serial / path).read_bytes() == (parallel / path).read_bytes() for path in files
+    )
+
+
+@pytest.mark.parametrize("workers", [0, -1])
+def test_invalid_worker_count_rejected(tmp_path, workers):
+    with pytest.raises(ValueError, match="workers must be a positive integer"):
+        export_alto(tmp_path, workers=workers)
+
+
 def test_single_and_batch_exports_preserve_block_ids_after_filtering(
     tmp_path, page_result
 ):

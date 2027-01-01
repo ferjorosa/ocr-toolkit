@@ -127,12 +127,15 @@ def export_alto(
     images: Path | None = None,
     device: Literal["cpu", "cuda"] | None = None,
     resume: bool = False,
+    workers: int = 1,
 ) -> dict[str, int | float]:
     """
     Export saved pages and return outcome counts, elapsed seconds and pages/s.
 
     Set resume=True to trust non-empty XML files without checking inputs,
     alignment mode or other settings. These pages count as resumed.
+
+    With workers > 1, each process reuses its own lazily loaded Kraken aligner.
     """
     validate_box_policy(on_invalid_box)
     if device is not None and images is None:
@@ -145,11 +148,12 @@ def export_alto(
         write_page=partial(_export_page, on_invalid_box=on_invalid_box, words=words),
         outcomes=("exported", "dropped_documents", "skipped", "failed"),
         resume=resume,
+        workers=workers,
     )
 
 
 class _WordExport:
-    """Pair JSON paths with scans and share one aligner across eligible pages."""
+    """Pair JSON paths with scans and reuse one aligner within each process."""
 
     def __init__(
         self, input_path: Path, images: Path, device: Literal["cpu", "cuda"]

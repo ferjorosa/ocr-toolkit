@@ -1,5 +1,7 @@
-"""Test export resumption and batch timing for both output formats."""
+"""Test export resumption, parallel processing and batch timing."""
 
+import os
+from collections import defaultdict
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -10,6 +12,46 @@ from ocr_toolkit.exporters.common import export_pages
 from ocr_toolkit.pipeline.writer import atomic_write
 
 OUTCOMES = ("exported", "skipped", "failed")
+
+
+class _RecordingWriter:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, path: Path, destination: Path) -> str:
+        self.calls += 1
+        atomic_write(destination, f"{os.getpid()} {self.calls}")
+        return "exported"
+
+
+def test_parallel_export_reuses_writer_in_each_process(tmp_path):
+    source, output = tmp_path / "source", tmp_path / "out"
+    source.mkdir()
+    for i in range(7):
+        (source / f"{i}.json").touch()
+    writer = _RecordingWriter()
+
+    counts = export_pages(
+        source,
+        output,
+        suffix=".xml",
+        write_page=writer,
+        outcomes=OUTCOMES,
+        workers=2,
+    )
+
+    assert counts["exported"] == 7
+    assert counts["failed"] == 0
+    assert writer.calls == 0
+    calls = defaultdict(list)
+    for path in output.glob("*.xml"):
+        pid, call = map(int, path.read_text().split())
+        assert pid != os.getpid()
+        calls[pid].append(call)
+    assert 1 <= len(calls) <= 2
+    assert sum(map(len, calls.values())) == 7
+    for sequence in calls.values():
+        assert sorted(sequence) == list(range(1, len(sequence) + 1))
 
 
 @pytest.mark.parametrize("suffix", [".xml", ".txt"])
