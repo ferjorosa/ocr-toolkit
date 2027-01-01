@@ -173,6 +173,8 @@ For a directory, `volume/page.jpg.json` pairs with `volume/page.jpg` under the i
 
 The exporter applies `--on-invalid-box` first, then processes each retained text block independently with no padding or overlap deduplication. Kraken detects and reads lines to determine where the original words belong. It then aligns the original text to those lines. The output keeps one `String` per source word in order, including repeated words. A word without a usable box gets the paragraph coordinates and `TAGREFS="paragraph-fallback"`. A word box is an estimate, even when the transcription is correct.
 
+The optional `--reuse-recognition` flag (or `reuse_recognition=True` in Python) uses the first recognition pass's scores for forced alignment. It is disabled by default; enabling it can result in small word-coordinate differences. Use a fresh output directory when changing this setting.
+
 #### Parallel ALTO exports
 
 Each worker loads its own Kraken models on demand and reuses them across pages. Parallel Kraken workers use one PyTorch CPU thread each. The exporter schedules at most one outstanding page per worker and checks existing outputs before scheduling when `--resume` is enabled. A fully resumed batch starts no workers.

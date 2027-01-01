@@ -106,6 +106,11 @@ def alto_main(argv: list[str] | None = None) -> int:
         type=int,
         help="Optional PyTorch CUDA allocator limit in MiB per worker.",
     )
+    parser.add_argument(
+        "--reuse-recognition",
+        action="store_true",
+        help="Reuse Kraken's first recognition pass for forced alignment.",
+    )
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     return _run_export(
@@ -121,6 +126,7 @@ def alto_main(argv: list[str] | None = None) -> int:
             resume=args.resume,
             workers=args.workers,
             cuda_memory_limit_mib=args.cuda_memory_limit_mib,
+            reuse_recognition=args.reuse_recognition,
         ),
     )
 
