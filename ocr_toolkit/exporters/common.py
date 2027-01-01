@@ -133,10 +133,11 @@ def _process_page(
         return "failed"
 
 
-def _initialize_worker(export: Callable[[_PageJob], str]) -> None:
+def _initialize_worker(export: Callable[[_PageJob], str], log_level: int) -> None:
     """Keep the page exporter and its lazily loaded model local to a process."""
     global _worker_export
     _worker_export = export
+    logging.basicConfig(level=log_level, format="%(levelname)s %(message)s")
     # Avoid oversubscribing native thread pools when running independent processes.
     for name in (
         "OMP_NUM_THREADS",
@@ -165,7 +166,7 @@ def _parallel_export(
         max_workers=workers,
         mp_context=multiprocessing.get_context("spawn"),
         initializer=_initialize_worker,
-        initargs=(export,),
+        initargs=(export, logging.getLogger().getEffectiveLevel()),
     ) as pool:
         pending = {pool.submit(_export_in_worker, job) for job in initial}
         while pending:

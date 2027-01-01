@@ -121,19 +121,25 @@ def test_resume_bypasses_json_scans_and_kraken(tmp_path, backend, capsys):
     assert output.read_text() == "<alto/>"
 
 
-def test_cuda_memory_limit_is_forwarded_to_kraken(tmp_path, result, backend):
+def test_cuda_memory_limit_is_forwarded_to_kraken(tmp_path, result, backend, capsys):
     page = tmp_path / "page.json"
     page.write_text(result.to_json())
     image = tmp_path / "page.png"
     scan(image)
-    counts = export_alto(
-        page,
-        images=image,
-        device="cuda",
-        on_invalid_box="drop-box",
-        cuda_memory_limit_mib=2750,
-    )
-    assert counts["exported"] == 1
+    args = [
+        "--input",
+        str(page),
+        "--images",
+        str(image),
+        "--device",
+        "cuda",
+        "--on-invalid-box",
+        "drop-box",
+        "--cuda-memory-limit-mib",
+        "2750",
+    ]
+    assert alto_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["exported"] == 1
     backend.assert_called_once_with(
         device="cuda", num_threads=None, cuda_memory_limit_mib=2750
     )
