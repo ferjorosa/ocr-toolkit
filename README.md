@@ -159,6 +159,8 @@ By default, the exporter produces block-level ALTO v3.0 XML, maps model-specific
 
 Pass `--images` to align the saved transcription against the original scans. Install the optional dependencies with `uv sync --locked --extra kraken`. The first page with text to align triggers model loading. See [model caching](#optional-kraken-alignment) for offline use.
 
+The saved OCR JSON remains the source for the transcription and paragraph coordinates. Kraken calculates word coordinates during export and returns them as an in-memory `PageAlignment`. The ALTO serializer combines those coordinates with the original text to produce the word-level XML. No intermediate word-level JSON file is created.
+
 ```sh
 # One JSON file and its scan on CPU
 uv run --extra kraken alto --input ./output/page.jpg.json --images ./images/page.jpg --output ./alto
