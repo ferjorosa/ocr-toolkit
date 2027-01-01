@@ -8,6 +8,8 @@ const state = {
   current: null,
   scale: 1,
   request: 0,
+  words: [],
+  paragraphRects: [],
 };
 
 async function fetchJson(url) {
@@ -48,11 +50,14 @@ function pageLabel(page) {
 
 function resetPage() {
   state.current = null;
+  state.words = [];
+  state.paragraphRects = [];
   el('page').replaceChildren();
   el('counter').textContent = '';
   el('scan').removeAttribute('src');
   el('paragraphs').replaceChildren();
   el('words').replaceChildren();
+  el('transcription').replaceChildren();
   el('prev').disabled = true;
   el('next').disabled = true;
 }
@@ -81,6 +86,18 @@ function addRect(parent, box, className) {
   rect.setAttribute('height', box[3]);
   rect.setAttribute('class', className);
   parent.append(rect);
+  return rect;
+}
+
+function setHot(index, active) {
+  const entry = state.words[index];
+  if (!entry) return;
+  entry.span.classList.toggle('hot', active);
+  if (entry.rect) {
+    entry.rect.classList.toggle('hot', active);
+  } else if (entry.fallback) {
+    state.paragraphRects[entry.blockIndex]?.classList.toggle('hot', active);
+  }
 }
 
 function renderPage(path, data) {
@@ -93,14 +110,33 @@ function renderPage(path, data) {
   el('overlay').setAttribute('viewBox', `0 0 ${data.width} ${data.height}`);
   const paragraphs = el('paragraphs');
   const words = el('words');
+  const transcription = el('transcription');
   paragraphs.replaceChildren();
   words.replaceChildren();
-  for (const block of data.blocks) {
-    addRect(paragraphs, block.box, 'paragraph');
-    for (const word of block.words) {
-      if (!word.fallback) addRect(words, word.box, 'word');
-    }
-  }
+  transcription.replaceChildren();
+  state.words = [];
+  state.paragraphRects = [];
+  let wordIndex = 0;
+  data.blocks.forEach((block, blockIndex) => {
+    state.paragraphRects.push(addRect(paragraphs, block.box, 'paragraph'));
+    const paragraph = document.createElement('p');
+    block.words.forEach((word, wordInBlock) => {
+      const currentIndex = wordIndex++;
+      const span = document.createElement('span');
+      span.className = word.fallback ? 'word fallback' : 'word';
+      span.textContent = word.text;
+      const rect = word.fallback ? null : addRect(words, word.box, 'word');
+      const entry = { span, rect, fallback: word.fallback, blockIndex };
+      state.words.push(entry);
+      span.addEventListener('mouseenter', () => setHot(currentIndex, true));
+      span.addEventListener('mouseleave', () => setHot(currentIndex, false));
+      rect?.addEventListener('mouseenter', () => setHot(currentIndex, true));
+      rect?.addEventListener('mouseleave', () => setHot(currentIndex, false));
+      paragraph.append(span);
+      if (wordInBlock < block.words.length - 1) paragraph.append(' ');
+    });
+    transcription.append(paragraph);
+  });
 }
 
 async function selectPage(path) {
