@@ -2,8 +2,9 @@
 
 import hashlib
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 
 import pytest
@@ -27,7 +28,7 @@ def backend(tmp_path, monkeypatch):
     hub.hf_hub_download.return_value = str(weights)
     configs = SimpleNamespace(
         SegmentationInferenceConfig=SimpleNamespace,
-        RecognitionInferenceConfig=SimpleNamespace,
+        RecognitionInferenceConfig=partial(SimpleNamespace, padding=16),
     )
     modules = {
         "torch": torch,
@@ -73,6 +74,8 @@ def test_load_once_and_reuse_across_images(backend, device, devices):
         config = model.predict.call_args.args[-1]
         assert config.accelerator == device
         assert config.device == devices
+    config = recognizer.predict.call_args.args[-1]
+    assert config.return_logits and config.return_line_image
 
 
 def test_reject_corrupt_weights_before_loading(backend):
@@ -155,10 +158,46 @@ class Record:
     """Use the slice offsets as coordinates to test character-to-word mapping."""
 
     prediction: str
+    logits: Any | None = None
+    image: Image.Image | None = None
 
     def __getitem__(self, span):
         """Return text, polygon and confidence as Kraken does."""
         return self.prediction[span], [(span.start, 1), (span.stop, 9)], 1.0
+
+
+def test_recognize_lines_retains_cpu_logits_and_individual_scales(backend):
+    _, _, tasks, _ = backend
+    aligner = KrakenAligner()
+    recognizer = tasks.RecognitionTaskModel.load_model.return_value
+    recognizer.net.input = (1, 3, 96, 0)
+    first_scores, second_scores = Mock(), Mock()
+    first_scores.cpu.return_value = SimpleNamespace(shape=(20, 85))
+    second_scores.cpu.return_value = SimpleNamespace(shape=(20, 52))
+    with (
+        Image.new("RGB", (203, 35)) as first,
+        Image.new("RGB", (98, 31)) as second,
+        Image.new("RGB", (300, 100)) as paragraph,
+    ):
+        records = [
+            Record("first", first_scores, first),
+            Record(""),
+            Record("second", second_scores, second),
+        ]
+        recognizer.predict.return_value = iter(records)
+        recognized = aligner._recognize_lines(
+            paragraph, Segmentation([Line(), Line(), Line()])
+        )
+        assert [line.record for line in recognized] == records
+        assert recognized[0].record.image is first
+        assert recognized[2].record.image is second
+        assert recognized[0].net_scale == (556 + 32) / 85
+        assert recognized[1].net_scale is None
+        assert recognized[2].net_scale == (303 + 32) / 52
+        assert recognized[0].record.logits is first_scores.cpu.return_value
+        assert recognized[2].record.logits is second_scores.cpu.return_value
+    first_scores.cpu.assert_called_once_with()
+    second_scores.cpu.assert_called_once_with()
 
 
 def test_align_block_forces_original_words_and_retains_positions(backend):

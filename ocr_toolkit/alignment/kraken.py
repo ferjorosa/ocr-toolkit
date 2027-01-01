@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +21,14 @@ _SHA256 = "15313b51ace64cbfa81f8f6ef25ad64f04e5a6fb7f7823e67b107527bc081ac9"
 
 class KrakenOutOfMemoryError(RuntimeError):
     """CUDA memory exhaustion during alignment of an individual page."""
+
+
+@dataclass(frozen=True)
+class _RecognizedLine:
+    """Kraken's line record and its individual network-to-input scale."""
+
+    record: Any
+    net_scale: float | None
 
 
 def _recognizer_path(hub: Any, cache_dir: Path | None) -> Path:
@@ -136,7 +144,12 @@ class KrakenAligner:
             accelerator=device, device=devices
         )
         self._recognition_config = configs.RecognitionInferenceConfig(
-            accelerator=device, device=devices, num_line_workers=0, batch_size=8
+            accelerator=device,
+            device=devices,
+            num_line_workers=0,
+            batch_size=8,
+            return_logits=True,
+            return_line_image=True,
         )
         self._force_config = configs.RecognitionInferenceConfig(
             accelerator=device, device=devices, num_line_workers=0, batch_size=1
@@ -167,6 +180,31 @@ class KrakenAligner:
         finally:
             model.input = original
 
+    def _recognize_lines(
+        self, image: Image.Image, segmentation: Any
+    ) -> list[_RecognizedLine]:
+        """Retain recognition scores and unpadded line scales for this paragraph."""
+        records = self._recognizer.predict(
+            image, segmentation, self._recognition_config
+        )
+        recognized = []
+        for record in records:
+            scale = None
+            if record.logits is not None:
+                # Forced alignment uses CPU emissions. Release each retained GPU
+                # tensor as soon as the recognition result becomes available.
+                record.logits = record.logits.cpu()
+                frames = record.logits.shape[-1]
+                if record.image is not None and frames:
+                    # The pinned model resizes baseline images to a fixed height,
+                    # then pads both ends. Kraken trims logits to the actual line
+                    # length, even when the batch contains wider lines.
+                    height = self._recognizer.net.input[2]
+                    width = int(record.image.width * height / record.image.height)
+                    scale = (width + 2 * self._recognition_config.padding) / frames
+            recognized.append(_RecognizedLine(record, scale))
+        return recognized
+
     def align_block(
         self, image: Image.Image, text: str, *, page_height: int
     ) -> BlockAlignment:
@@ -181,10 +219,10 @@ class KrakenAligner:
         segmentation = self._segment_crop(image, page_height)
         if segmentation is None or not segmentation.lines:
             return {}
-        records = self._recognizer.predict(
-            image, segmentation, self._recognition_config
+        recognized = self._recognize_lines(image, segmentation)
+        assignments = assign_lines(
+            words, [line.record.prediction for line in recognized]
         )
-        assignments = assign_lines(words, [record.prediction for record in records])
         lines, positions = [], []
         for line, indices in zip(segmentation.lines, assignments, strict=True):
             if indices:
