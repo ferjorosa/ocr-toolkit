@@ -1,9 +1,11 @@
 """Exercise the optional backend without downloading models or requiring a GPU."""
 
 import hashlib
+from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 
 import pytest
@@ -24,10 +26,11 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setattr(kraken, "_SHA256", hashlib.sha256(b"recognizer").hexdigest())
     torch, hub, tasks = Mock(), Mock(), Mock()
     torch.cuda.OutOfMemoryError = _CudaOOM
+    torch.device.return_value = nullcontext()
     hub.hf_hub_download.return_value = str(weights)
     configs = SimpleNamespace(
         SegmentationInferenceConfig=SimpleNamespace,
-        RecognitionInferenceConfig=SimpleNamespace,
+        RecognitionInferenceConfig=partial(SimpleNamespace, padding=16),
     )
     modules = {
         "torch": torch,
@@ -73,6 +76,8 @@ def test_load_once_and_reuse_across_images(backend, device, devices):
         config = model.predict.call_args.args[-1]
         assert config.accelerator == device
         assert config.device == devices
+    config = recognizer.predict.call_args.args[-1]
+    assert not config.return_logits and not config.return_line_image
 
 
 def test_reject_corrupt_weights_before_loading(backend):
@@ -155,10 +160,115 @@ class Record:
     """Use the slice offsets as coordinates to test character-to-word mapping."""
 
     prediction: str
+    logits: Any | None = None
+    image: Image.Image | None = None
 
     def __getitem__(self, span):
         """Return text, polygon and confidence as Kraken does."""
         return self.prediction[span], [(span.start, 1), (span.stop, 9)], 1.0
+
+
+def test_recognize_lines_retains_cpu_logits_and_individual_scales(backend):
+    _, _, tasks, _ = backend
+    aligner = KrakenAligner(reuse_recognition=True)
+    recognizer = tasks.RecognitionTaskModel.load_model.return_value
+    recognizer.net.input = (1, 3, 96, 0)
+    first_scores, second_scores = Mock(), Mock()
+    first_scores.cpu.return_value = SimpleNamespace(shape=(20, 85))
+    second_scores.cpu.return_value = SimpleNamespace(shape=(20, 52))
+    with (
+        Image.new("RGB", (203, 35)) as first,
+        Image.new("RGB", (98, 31)) as second,
+        Image.new("RGB", (300, 100)) as paragraph,
+    ):
+        records = [
+            Record("first", first_scores, first),
+            Record(""),
+            Record("second", second_scores, second),
+        ]
+        recognizer.predict.return_value = iter(records)
+        recognized = aligner._recognize_lines(
+            paragraph, Segmentation([Line(), Line(), Line()])
+        )
+        assert [line.record for line in recognized] == records
+        assert recognized[0].record.image is first
+        assert recognized[2].record.image is second
+        assert recognized[0].net_scale == (556 + 32) / 85
+        assert recognized[1].net_scale is None
+        assert recognized[2].net_scale == (303 + 32) / 52
+        assert recognized[0].record.logits is first_scores.cpu.return_value
+        assert recognized[2].record.logits is second_scores.cpu.return_value
+    first_scores.cpu.assert_called_once_with()
+    second_scores.cpu.assert_called_once_with()
+    config = recognizer.predict.call_args.args[-1]
+    assert config.return_logits and config.return_line_image
+
+
+def test_reuse_feeds_only_selected_records_to_forced_alignment(backend):
+    torch, _, tasks, _ = backend
+    torch.cuda.is_available.return_value = True
+    recognizer = tasks.RecognitionTaskModel.load_model.return_value
+    network_predict = Mock(side_effect=AssertionError("Redundant recognition"))
+    recognizer.net = SimpleNamespace(predict=network_predict, input=(1, 3, 96, 0))
+    segmenter = tasks.SegmentationTaskModel.load_model.return_value
+    segmenter.seg_models = [SimpleNamespace(input=(1, 1, 1800, 0))]
+    segmenter.predict.return_value = Segmentation([Line(), Line(), Line()])
+    aligner = KrakenAligner(device="cuda", reuse_recognition=True)
+    original_predict = recognizer.net.predict
+    seen = []
+
+    def force(im, segmentation, config):
+        aligned = []
+        for line, record in zip(
+            segmentation.lines,
+            recognizer.net.predict(im=im, segmentation=segmentation),
+            strict=True,
+        ):
+            seen.append((record, recognizer.net.net_scale, line.text))
+            aligned.append(Record(line.text))
+        return SimpleNamespace(lines=aligned)
+
+    forced = tasks.ForcedAlignmentTaskModel.return_value
+    forced.predict.side_effect = force
+    with (
+        Image.new("RGB", (203, 35)) as first,
+        Image.new("RGB", (98, 31)) as second,
+        Image.new("RGB", (300, 100)) as paragraph,
+    ):
+        scores1, scores2 = Mock(), Mock()
+        scores1.cpu.return_value = SimpleNamespace(shape=(20, 85))
+        scores2.cpu.return_value = SimpleNamespace(shape=(20, 52))
+        records = [
+            Record("first", scores1, first),
+            Record(""),
+            Record("last", scores2, second),
+        ]
+        recognizer.predict.return_value = iter(records)
+        assert aligner.align_block(paragraph, "first last", page_height=100) == {
+            0: (0, 1, 5, 9),
+            1: (0, 1, 4, 9),
+        }
+
+    assert seen == [
+        (records[0], (556 + 32) / 85, "first"),
+        (records[2], (303 + 32) / 52, "last"),
+    ]
+    assert recognizer.net.predict is original_predict
+    network_predict.assert_not_called()
+    recognizer.predict.assert_called_once()
+    forced.predict.assert_called_once()
+
+
+def test_reuse_restores_recognizer_on_alignment_failure(backend):
+    _, _, tasks, _ = backend
+    aligner = KrakenAligner(reuse_recognition=True)
+    net = tasks.RecognitionTaskModel.load_model.return_value.net
+    original_predict = net.predict
+    tasks.ForcedAlignmentTaskModel.return_value.predict.side_effect = _CudaOOM("OOM")
+    with Image.new("RGB", (20, 20)) as image:
+        with pytest.raises(_CudaOOM):
+            aligner._force_alignment(image, Segmentation([]), [])
+    assert net.predict is original_predict
 
 
 def test_align_block_forces_original_words_and_retains_positions(backend):

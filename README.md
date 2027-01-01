@@ -2,6 +2,11 @@
 
 OCR for document images via vLLM, with structured JSON, ALTO XML v3.0, and plain-text output.
 
+## Documentation
+
+- [Word-level OCR and ALTO export](docs/word-level/README.md) explains the alignment workflow, data representation, fallback rules and extension points.
+- [Recognition reuse](docs/word-level/recognition-reuse.md) explains the optimization and documents performance, visual comparisons and error recovery.
+
 ## Supported models
 
 | Model | Model identifier | Inference backend | Output formats |
@@ -173,6 +178,14 @@ For a directory, `volume/page.jpg.json` pairs with `volume/page.jpg` under the i
 
 The exporter applies `--on-invalid-box` first, then processes each retained text block independently with no padding or overlap deduplication. Kraken detects and reads lines to determine where the original words belong. It then aligns the original text to those lines. The output keeps one `String` per source word in order, including repeated words. A word without a usable box gets the paragraph coordinates and `TAGREFS="paragraph-fallback"`. A word box is an estimate, even when the transcription is correct.
 
+#### Reuse recognition scores
+
+The exporter first recognizes detected lines to match the saved transcription to the correct lines. By default, Kraken runs recognition again on the assigned lines to obtain character scores for forced alignment.
+
+With `--reuse-recognition`, the exporter retains the first pass's scores on CPU, along with the line images and coordinate scales, and supplies those records to Kraken's existing forced-alignment task. This eliminates the second recognition inference. Only the current paragraph's records are retained.
+
+The option is disabled by default. Batched recognition and individual line recognition can produce slightly different scores, which may change the resulting word coordinates. The original transcription and paragraph fallback rules stay the same. Use a fresh output directory when switching between modes.
+
 #### Parallel ALTO exports
 
 Each worker loads its own Kraken models on demand and reuses them across pages. Parallel Kraken workers use one PyTorch CPU thread each. The exporter schedules at most one outstanding page per worker and checks existing outputs before scheduling when `--resume` is enabled. A fully resumed batch starts no workers.
@@ -188,7 +201,7 @@ uv run --extra kraken alto --input ./output --images ./images --output ./alto \
 
 CUDA out-of-memory errors during page alignment and excessively large images rejected by Pillow count as failed pages. Other pages continue processing. Model initialization errors stop the export. To retry failed pages, use `--resume` with the same alignment settings and adjust the number of workers or the memory limit if needed.
 
-In Python, pass `workers=8` and `cuda_memory_limit_mib=2750` to `export_alto()`.
+Add `--reuse-recognition` to the command to enable recognition reuse. In Python, the equivalent arguments to `export_alto()` are `workers=8`, `cuda_memory_limit_mib=2750` and optionally `reuse_recognition=True`.
 
 ### Plain text (`txt`)
 
@@ -279,6 +292,8 @@ Word-level export produces exactly one `String` per whitespace-delimited word, e
 ### Optional Kraken alignment
 
 For saved pages, `export_alto(Path("output"), Path("alto"), images=Path("images"), device="cuda")` runs the same batch export as the CLI. For in-memory pages, reuse one aligner per worker across images. The default device is CPU. CUDA requires a compatible PyTorch installation and driver.
+
+Recognition reuse is also available for in-memory alignment through `KrakenAligner(device="cuda", reuse_recognition=True)`.
 
 ```python
 from pathlib import Path

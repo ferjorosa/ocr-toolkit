@@ -136,6 +136,7 @@ def export_alto(
     resume: bool = False,
     workers: int = 1,
     cuda_memory_limit_mib: int | None = None,
+    reuse_recognition: bool = False,
 ) -> dict[str, int | float]:
     """
     Export saved pages and return outcome counts, elapsed seconds and pages/s.
@@ -145,10 +146,13 @@ def export_alto(
 
     With workers > 1, each process reuses its own lazily loaded Kraken aligner.
     cuda_memory_limit_mib optionally limits PyTorch's CUDA allocator per process.
+    reuse_recognition uses the first recognition pass for forced alignment.
     """
     validate_box_policy(on_invalid_box)
     if device is not None and images is None:
         raise ValueError("--device requires --images")
+    if reuse_recognition and images is None:
+        raise ValueError("--reuse-recognition requires --images")
     validate_cuda_memory_limit(device, cuda_memory_limit_mib)
     words = (
         _WordExport(
@@ -157,6 +161,7 @@ def export_alto(
             device or "cpu",
             num_threads=1 if workers > 1 else None,
             cuda_memory_limit_mib=cuda_memory_limit_mib,
+            reuse_recognition=reuse_recognition,
         )
         if images
         else None
@@ -183,6 +188,7 @@ class _WordExport:
         *,
         num_threads: int | None,
         cuda_memory_limit_mib: int | None,
+        reuse_recognition: bool,
     ) -> None:
         single = input_path.is_file()
         self.root = input_path.resolve().parent if single else input_path.resolve()
@@ -195,6 +201,7 @@ class _WordExport:
         self.device = device
         self.num_threads = num_threads
         self.cuda_memory_limit_mib = cuda_memory_limit_mib
+        self.reuse_recognition = reuse_recognition
         self._indexed_folder: Path | None = None
         self._by_stem: dict[str, list[Path]] = {}
 
@@ -206,6 +213,7 @@ class _WordExport:
                 device=self.device,
                 num_threads=self.num_threads,
                 cuda_memory_limit_mib=self.cuda_memory_limit_mib,
+                reuse_recognition=self.reuse_recognition,
             )
         except (OSError, ValueError) as error:
             raise RuntimeError(f"Could not initialize Kraken: {error}") from error

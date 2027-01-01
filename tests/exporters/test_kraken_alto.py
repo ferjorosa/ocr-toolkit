@@ -71,7 +71,10 @@ def test_cli_mirrors_tree_loads_once_and_preserves_every_word(
     assert alto_main(args) == 0
     assert json.loads(capsys.readouterr().out)["exported"] == 2
     backend.assert_called_once_with(
-        device="cuda", num_threads=None, cuda_memory_limit_mib=None
+        device="cuda",
+        num_threads=None,
+        cuda_memory_limit_mib=None,
+        reuse_recognition=False,
     )
     calls = backend.return_value.align_page.call_args_list
     assert len(calls) == 2
@@ -98,7 +101,10 @@ def test_explicit_scan_and_default_cpu(tmp_path, result, backend):
     scan(image)
     assert export_alto(page, images=image, on_invalid_box="drop-box")["exported"] == 1
     backend.assert_called_once_with(
-        device="cpu", num_threads=None, cuda_memory_limit_mib=None
+        device="cpu",
+        num_threads=None,
+        cuda_memory_limit_mib=None,
+        reuse_recognition=False,
     )
     doc = ET.parse(tmp_path / "page.xml")
     assert doc.findtext(".//{*}fileName") == "original.tif"
@@ -141,7 +147,34 @@ def test_cuda_memory_limit_is_forwarded_to_kraken(tmp_path, result, backend, cap
     assert alto_main(args) == 0
     assert json.loads(capsys.readouterr().out)["exported"] == 1
     backend.assert_called_once_with(
-        device="cuda", num_threads=None, cuda_memory_limit_mib=2750
+        device="cuda",
+        num_threads=None,
+        cuda_memory_limit_mib=2750,
+        reuse_recognition=False,
+    )
+
+
+def test_cli_enables_recognition_reuse(tmp_path, result, backend, capsys):
+    page = tmp_path / "page.json"
+    page.write_text(result.to_json())
+    image = tmp_path / "page.png"
+    scan(image)
+    args = [
+        "--input",
+        str(page),
+        "--images",
+        str(image),
+        "--reuse-recognition",
+        "--on-invalid-box",
+        "drop-box",
+    ]
+    assert alto_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["exported"] == 1
+    backend.assert_called_once_with(
+        device="cpu",
+        num_threads=None,
+        cuda_memory_limit_mib=None,
+        reuse_recognition=True,
     )
 
 
@@ -314,6 +347,9 @@ def test_manifest_uses_basename_and_verifies_json_before_alignment(
 def test_cli_rejects_invalid_combinations(tmp_path, backend):
     with pytest.raises(SystemExit) as exc:
         alto_main(["--input", str(tmp_path), "--device", "cuda"])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        alto_main(["--input", str(tmp_path), "--reuse-recognition"])
     assert exc.value.code == 2
     scan(tmp_path / "p.jpg")
     with pytest.raises(ValueError, match="single page"):

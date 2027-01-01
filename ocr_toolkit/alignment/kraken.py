@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +21,14 @@ _SHA256 = "15313b51ace64cbfa81f8f6ef25ad64f04e5a6fb7f7823e67b107527bc081ac9"
 
 class KrakenOutOfMemoryError(RuntimeError):
     """CUDA memory exhaustion during alignment of an individual page."""
+
+
+@dataclass(frozen=True)
+class _RecognizedLine:
+    """Kraken's line record and its individual network-to-input scale."""
+
+    record: Any
+    net_scale: float | None
 
 
 def _recognizer_path(hub: Any, cache_dir: Path | None) -> Path:
@@ -86,12 +94,14 @@ class KrakenAligner:
         cache_dir: Path | None = None,
         num_threads: int | None = None,
         cuda_memory_limit_mib: int | None = None,
+        reuse_recognition: bool = False,
     ) -> None:
         """
         Select a device and load the pinned weights from the Hugging Face cache.
 
         Thread settings and CUDA allocator limits apply to the current process.
         Set num_threads once, before running any models in that process.
+        Set reuse_recognition to align using the first pass's recognition scores.
         """
         if device not in ("cpu", "cuda"):
             raise ValueError(f"Expected 'cpu' or 'cuda', got {device!r}")
@@ -120,6 +130,8 @@ class KrakenAligner:
                 "Check the driver and PyTorch installation or use device='cpu'."
             )
         self._out_of_memory_error = torch.cuda.OutOfMemoryError
+        self._torch = torch
+        self._reuse_recognition = reuse_recognition
         if num_threads is not None:
             torch.set_num_threads(num_threads)
             torch.set_num_interop_threads(num_threads)
@@ -136,7 +148,12 @@ class KrakenAligner:
             accelerator=device, device=devices
         )
         self._recognition_config = configs.RecognitionInferenceConfig(
-            accelerator=device, device=devices, num_line_workers=0, batch_size=8
+            accelerator=device,
+            device=devices,
+            num_line_workers=0,
+            batch_size=8,
+            return_logits=reuse_recognition,
+            return_line_image=reuse_recognition,
         )
         self._force_config = configs.RecognitionInferenceConfig(
             accelerator=device, device=devices, num_line_workers=0, batch_size=1
@@ -167,6 +184,60 @@ class KrakenAligner:
         finally:
             model.input = original
 
+    def _recognize_lines(
+        self, image: Image.Image, segmentation: Any
+    ) -> list[_RecognizedLine]:
+        """Retain recognition scores and unpadded line scales for this paragraph."""
+        records = self._recognizer.predict(
+            image, segmentation, self._recognition_config
+        )
+        recognized = []
+        for record in records:
+            scale = None
+            if record.logits is not None:
+                # Forced alignment uses CPU emissions. Release each retained GPU
+                # tensor as soon as the recognition result becomes available.
+                record.logits = record.logits.cpu()
+                frames = record.logits.shape[-1]
+                if record.image is not None and frames:
+                    # The pinned model resizes baseline images to a fixed height,
+                    # then pads both ends. Kraken trims logits to the actual line
+                    # length, even when the batch contains wider lines.
+                    height = self._recognizer.net.input[2]
+                    width = int(record.image.width * height / record.image.height)
+                    scale = (width + 2 * self._recognition_config.padding) / frames
+            recognized.append(_RecognizedLine(record, scale))
+        return recognized
+
+    def _force_alignment(
+        self,
+        image: Image.Image,
+        segmentation: Any,
+        recognized: list[_RecognizedLine],
+    ) -> Any:
+        """Align supplied text, optionally feeding Kraken the first pass's scores."""
+        if not self._reuse_recognition:
+            return self._forced.predict(image, segmentation, self._force_config)
+
+        # Kraken 7.3's forced alignment task obtains the scores through net.predict.
+        # Supply the selected records instead, preserving its CTC decoding and
+        # coordinate handling without changing the model outside this call.
+        net = self._recognizer.net
+        original_predict = net.predict
+
+        def cached_predict(im: Image.Image, segmentation: Any):
+            for result, _ in zip(recognized, segmentation.lines, strict=True):
+                if result.net_scale is not None:
+                    net.net_scale = result.net_scale
+                with self._torch.device("cpu"):
+                    yield result.record
+
+        net.predict = cached_predict
+        try:
+            return self._forced.predict(image, segmentation, self._force_config)
+        finally:
+            net.predict = original_predict
+
     def align_block(
         self, image: Image.Image, text: str, *, page_height: int
     ) -> BlockAlignment:
@@ -181,21 +252,24 @@ class KrakenAligner:
         segmentation = self._segment_crop(image, page_height)
         if segmentation is None or not segmentation.lines:
             return {}
-        records = self._recognizer.predict(
-            image, segmentation, self._recognition_config
+        recognized = self._recognize_lines(image, segmentation)
+        assignments = assign_lines(
+            words, [line.record.prediction for line in recognized]
         )
-        assignments = assign_lines(words, [record.prediction for record in records])
-        lines, positions = [], []
-        for line, indices in zip(segmentation.lines, assignments, strict=True):
+        lines, positions, selected = [], [], []
+        for line, result, indices in zip(
+            segmentation.lines, recognized, assignments, strict=True
+        ):
             if indices:
                 target = " ".join(words[i] for i in indices)
                 lines.append(replace(line, text=unicodedata.normalize("NFD", target)))
                 positions.append(indices)
+                selected.append(result)
         if not lines:
             return {}
 
-        aligned = self._forced.predict(
-            image, replace(segmentation, lines=lines), self._force_config
+        aligned = self._force_alignment(
+            image, replace(segmentation, lines=lines), selected
         )
         boxes = {}
         for indices, record in zip(positions, aligned.lines, strict=True):
